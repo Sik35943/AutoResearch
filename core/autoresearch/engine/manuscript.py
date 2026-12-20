@@ -12,6 +12,7 @@ from ..storage.capsule import resolve_uri
 from ..storage.db import atomic_write, decode_row
 from ..tools.latex_runner import compile_latex, detect_latex
 from .guardrails import clean
+from .literature import brief
 
 
 class ManuscriptOutput(Record):
@@ -68,6 +69,7 @@ def _materials(ctx, directory_uri):
         "dependencies": dependencies,
         "figures": figures,
         "references": references,
+        "literature_leads":brief(ctx.db,limit=8),
     }
 
 

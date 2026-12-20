@@ -33,6 +33,7 @@ class RoleOverrides(Record, frozen=True):
     harvester: ModelPinSpec | None = None
     synthesizer: ModelPinSpec | None = None
     manuscript: ModelPinSpec | None = None
+    literature: ModelPinSpec | None = None
 
 
 class ModelPolicy(Record, frozen=True):

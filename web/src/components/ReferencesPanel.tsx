@@ -12,6 +12,7 @@ import {
 import { api } from '../api'
 import type { Doctor } from '../types'
 import './utilities.css'
+import LiteraturePanel from './LiteraturePanel'
 
 type Props = { projectId: string; doctor: Doctor | null; revision: number }
 type Results = {
@@ -94,7 +95,7 @@ function LibraryView({ projectId, doctor, revision }: Props) {
     <section className="ar-util">
       <div className="ar-library">
         <header className="ar-util-title">
-          <h2>本地文献</h2>
+          <h2>参考文献</h2>
           <span
             className={online ? 'ar-tag ready' : 'ar-tag'}
             title={String(doctor?.tools.exa_status || '')}
@@ -102,6 +103,7 @@ function LibraryView({ projectId, doctor, revision }: Props) {
             <Globe2 size={14} /> Exa {doctor ? (online ? '已配置' : '未配置') : '检测中'}
           </span>
         </header>
+        <LiteraturePanel projectId={projectId} revision={revision} online={Boolean(online)} />
         <input
           type="file"
           accept=".pdf,.tex,.md,.txt"

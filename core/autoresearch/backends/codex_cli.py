@@ -37,6 +37,8 @@ def _strict_schema(schema: dict) -> dict:
 
 
 class CodexCLI:
+    supports_native = True
+
     def __init__(self, binary: str = "codex", auth_mode: str = "subscription"):
         self.binary = binary
         self.auth_mode = auth_mode
@@ -59,13 +61,20 @@ class CodexCLI:
         args = ["exec", "-m", spec.model]
         if spec.reasoning_effort:
             args.extend(["-c", f"model_reasoning_effort={spec.reasoning_effort}"])
+        if req.native:
+            # Respect local tool permissions and align the CLI's delegation defaults.
+            args.extend(["-c", f"agents.default_subagent_model={spec.model}"])
+            if spec.reasoning_effort:
+                args.extend(
+                    ["-c", f"agents.default_subagent_reasoning_effort={spec.reasoning_effort}"]
+                )
         args.extend(
             [
                 "-s",
                 req.sandbox_mode,
                 "-C",
                 str(req.workdir),
-                "--ephemeral",
+                *([] if req.persistent_branch else ["--ephemeral"]),
                 "--skip-git-repo-check",
                 "--json",
             ]
@@ -75,7 +84,10 @@ class CodexCLI:
         for image in req.attached_images:
             args.extend(["-i", str(image)])
         try:
-            return cli_utils.argv(self.binary, *args, "-o", str(output_path), "-")
+            args.extend(["-o", str(output_path)])
+            if req.session_id:
+                args.extend(["resume", str(req.session_id)])
+            return cli_utils.argv(self.binary, *args, "-")
         except (OSError, ValueError) as exc:
             raise BackendError(
                 BackendErrorKind.SUBPROCESS_FAILED, str(exc), spec.backend, spec.model

@@ -115,22 +115,32 @@ def _validate_event(spec: ModelPinSpec, event: dict, line: str) -> None:
         event.get("error")
         or event.get("type") in {"error", "turn.failed", "response.failed"}
         or (event.get("status") not in {None, "SUCCESS"})
-        or (result is not None and (result.get("error") or result.get("status") not in {None, "SUCCESS"}))
-    ):
-        message = (
-            (result.get("error") if result else None)
-            or event.get("error")
-            or line
+        or (
+            result is not None
+            and (result.get("error") or result.get("status") not in {None, "SUCCESS"})
         )
+    ):
+        message = (result.get("error") if result else None) or event.get("error") or line
         text = message if isinstance(message, str) else json.dumps(message, ensure_ascii=False)
         kind = classify_error(text) or BackendErrorKind.SUBPROCESS_FAILED
         raise BackendError(kind, text[:2000], spec.backend, spec.model)
-    for report in (event, event.get("response"), event.get("init"), result):
+    item = event.get("item")
+    child = (
+        item
+        if isinstance(item, dict) and item.get("type") in {"collab_tool_call", "agent_spawn"}
+        else None
+    )
+    step = event.get("step_update")
+    group = step.get("subagent_info") if isinstance(step, dict) else None
+    children = group.get("subagents") if isinstance(group, dict) else None
+    if not isinstance(children, list):
+        children = []
+    for report in (event, event.get("response"), event.get("init"), result, child, *children):
         if not isinstance(report, dict):
             continue
         if "model" in report:
             check_pin(spec, spec.backend, report["model"])
-        for effort_key in ("reasoning_effort", "effort"):
+        for effort_key in ("reasoning_effort", "effort", "reasoningEffort"):
             if (
                 spec.reasoning_effort
                 and report.get(effort_key, spec.reasoning_effort) != spec.reasoning_effort

@@ -1,0 +1,249 @@
+.current-work,
+.act-title,
+.act-title h2,
+.act-meta,
+.act-stats,
+.act-event,
+.act-stage,
+.act-stats button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.current-work {
+  background: #f1f2ff;
+  color: #5146bc;
+  padding: 10px 24px;
+  font-size: 13px;
+  text-align: left;
+  border-bottom: 1px solid #dedffd;
+  flex-wrap: wrap;
+}
+.current-work strong {
+  flex: 1;
+  min-width: 110px;
+  font-weight: 500;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.current-work span {
+  font-size: 12px;
+}
+.activity-pane {
+  height: 100%;
+  overflow: auto;
+  background: #f7f8fc;
+  color: #303952;
+}
+.activity-inner {
+  width: min(910px, 100%);
+  margin: auto;
+  padding: 24px 30px 50px;
+}
+.act-title {
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+.act-title h2 {
+  font-size: 18px;
+  font-weight: 650;
+}
+.act-title svg {
+  color: #5852cb;
+}
+.act-title select,
+.act-call,
+.act-overview {
+  border: 1px solid #e1e6f0;
+  background: white;
+  border-radius: 12px;
+  padding: 16px 20px;
+}
+.act-title select {
+  font-size: 13px;
+  padding: 8px 12px;
+  border-radius: 8px;
+}
+.act-overview strong {
+  font-size: 19px;
+  color: #4f46e5;
+}
+.act-overview p,
+.act-caption {
+  font-size: 12px;
+  color: #68758e;
+  line-height: 1.7;
+  margin: 6px 0;
+}
+.act-overview summary {
+  font-size: 13px;
+  color: #4f46e5;
+  margin-top: 8px;
+}
+.act-caption {
+  margin: 18px 0 14px;
+}
+.timeline {
+  margin-left: 6px;
+  border-left: 1px solid #d6ddec;
+  padding-left: 21px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.act-event,
+.act-call {
+  position: relative;
+  overflow-wrap: anywhere;
+}
+.act-event:before,
+.act-call:before {
+  content: '';
+  position: absolute;
+  left: -26px;
+  top: 6px;
+  border-radius: 50%;
+  width: 9px;
+  height: 9px;
+  background: #c1cada;
+  box-shadow: 0 0 0 4px #f7f8fc;
+}
+.act-call:before {
+  background: #746ae4;
+  left: -28px;
+  top: 21px;
+  width: 11px;
+  height: 11px;
+}
+.act-meta,
+.act-event,
+.act-stats {
+  font-size: 12px;
+  color: #707e95;
+  flex-wrap: wrap;
+}
+.act-meta b {
+  font-size: 14px;
+  color: #3a4161;
+}
+.act-meta em {
+  font-style: normal;
+  background: #e9f7f1;
+  color: #167459;
+  padding: 2px 7px;
+  border-radius: 8px;
+}
+.act-meta time {
+  margin-left: auto;
+}
+.act-call.live {
+  border-color: #a5a0eb;
+}
+.act-stage,
+.act-call summary b,
+.act-stats button,
+.act-event button {
+  color: #554ccc;
+}
+.live .act-meta em {
+  color: #4841b0;
+  background: #f0efff;
+}
+.failed .act-meta em,
+.failed.act-event,
+.act-error {
+  color: #ae3855;
+}
+.failed .act-meta em {
+  background: #fff0f2;
+}
+.failed:before {
+  background: #d46a79;
+}
+.act-call h3 {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 11px 0 7px;
+}
+.act-call summary,
+.act-error,
+.act-stage {
+  font-size: 13px;
+  line-height: 1.75;
+  white-space: pre-line;
+}
+.act-stats {
+  margin-top: 14px;
+  border-top: 1px solid #edf0f7;
+  padding-top: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.act-stats b {
+  margin-left: auto;
+  color: #47526f;
+}
+.activity-empty {
+  padding: 55px 15px;
+  text-align: center;
+  color: #7887a0;
+}
+.activity-empty svg {
+  margin: 0 auto 12px;
+}
+.activity-pane .earlier {
+  margin: 20px auto;
+}
+.ar-heading .usage-chip {
+  color: #5146bf;
+  font-variant-numeric: tabular-nums;
+}
+.project-tile .tile-tokens {
+  font-size: 12px;
+  color: #5c57aa;
+  margin: 0 0 10px;
+}
+@media (max-width: 680px) {
+  .activity-inner {
+    padding: 16px 12px;
+  }
+  .act-call,
+  .act-overview {
+    padding: 13px;
+  }
+  .act-title h2 {
+    font-size: 15px;
+  }
+  .act-title select {
+    max-width: 52%;
+  }
+  .ar-heading .usage-chip {
+    padding: 0 6px;
+  }
+  .act-meta time {
+    margin: 0;
+  }
+  .act-stats b {
+    margin: 0;
+  }
+  .timeline {
+    padding-left: 15px;
+  }
+  .act-call:before,
+  .act-event:before {
+    left: -21px;
+  }
+}
+.act-briefs {
+  margin: 10px 0;
+  color: #505d77;
+  background: #f6f7fb;
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 13px;
+}
+.act-briefs button {
+  margin: 9px 0 4px;
+  color: #5146bc;
+  text-align: left;
+}

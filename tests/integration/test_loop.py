@@ -253,6 +253,7 @@ async def test_manuscript_error_resumes_manuscript(project):
 async def test_tool_turns_and_director_pruning(project):
     """One tool request must not count as an exploration iteration."""
     calls = 0
+    received = []
 
     def reply(spec, req):
         nonlocal calls
@@ -266,13 +267,15 @@ async def test_tool_turns_and_director_pruning(project):
         calls += 1
         if calls == 1:
             return {"tool_call": {"name": "python_sandbox", "input": "print(21*2)"}}
-        if calls == 2:
+        if data["tool_results"]:
             assert "42" in data["tool_results"][0]["result"]
+            received.append(data["branch"]["id"])
         return {"outcome": "CONTINUE", "summary_markdown": "Draft only"}
 
     report = await runner(project, MockBackend(reply)).run()
     assert report["status"] == "COMPLETED", report["last_error_message"]
-    assert report["iteration"] == 4 and calls == 5
+    assert received == ["B-001"]
+    assert report["iteration"] in (4, 5) and calls == report["iteration"] + 1
     with closing(connect(project)) as db:
         assert db.execute("SELECT status FROM branches WHERE id='B-002'").fetchone()[0] == "PRUNED"
         assert db.execute("SELECT tier FROM blackboard_cards").fetchone()[0] == "L_NEG"

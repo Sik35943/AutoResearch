@@ -21,25 +21,53 @@ async def subscription_remaining(cfg, spec):
     return await remaining_quota(CodexCLI(**cfg.model_dump()))
 
 
-def clear_step(db):
-    db.execute("DELETE FROM checkpoints WHERE key IN ('inflight','next_action')")
+def clear_step(db, branch_id=None):
+    suffix = ":" + branch_id if branch_id else ""
+    db.execute(
+        "DELETE FROM checkpoints WHERE key IN (?,?)", ("inflight" + suffix, "next_action" + suffix)
+    )
+
+
+def migrate_branch(db):
+    """Move a pre-parallel checkpoint into its owning branch's namespace."""
+    old = get_checkpoint(db, "inflight")
+    if old and old["kind"] == "branch":
+        bid = old["branch_id"]
+        checkpoint(db, "inflight:" + bid, old)
+        if action := get_checkpoint(db, "next_action"):
+            checkpoint(db, "next_action:" + bid, action)
+        clear_step(db)
+
+
+def branch_actions(db):
+    return [
+        json.loads(row[0])
+        for row in db.execute(
+            "SELECT value FROM checkpoints WHERE key GLOB 'next_action:*' ORDER BY key"
+        )
+    ]
 
 
 class Progress:
-    def __init__(self, ctx, budget):
+    def __init__(self, ctx, budget, branch_id=None):
         self.ctx = ctx
         self.db = ctx.db
         self.budget = budget
-        self.step = get_checkpoint(self.db, "inflight")
+        self.suffix = ":" + branch_id if branch_id else ""
+        self.key = "inflight" + self.suffix
+        self.step = get_checkpoint(self.db, self.key)
         self.index = 0
 
     def start(self, kind, branch_id=None):
         self.index = 0
-        self.step = get_checkpoint(self.db, "inflight")
+        self.step = get_checkpoint(self.db, self.key)
         if self.step and (self.step["kind"], self.step["branch_id"]) == (kind, branch_id):
             return
         self.step = {"kind": kind, "branch_id": branch_id, "calls": []}
-        checkpoint(self.db, "inflight", self.step)
+        self.persist()
+
+    def persist(self):
+        checkpoint(self.db, self.key, self.step)
 
     def check(self, action=None, branch_id=None):
         # A separately requested paper shares the quota gate, never the
@@ -47,14 +75,18 @@ class Progress:
         if self.budget is None:
             return
         if action:
-            checkpoint(self.db, "next_action", {"role": action, "branch_id": branch_id})
+            checkpoint(
+                self.db, "next_action" + self.suffix, {"role": action, "branch_id": branch_id}
+            )
+        if self.budget.failed or self.budget.stop_reason:
+            raise Drain(self.budget.stop_reason or "failed")
         current = state(self.db)
         if current["status"] == "PAUSING":
             raise Drain("requested")
         if reason := self.budget.limit(current["iteration"]):
             raise Drain(reason)
 
-    async def admit(self, role, branch_id, spec):
+    async def admit(self, role, branch_id, spec, task="", briefs=None):
         self.check(role, branch_id)
         execution = self.ctx.manifest.execution
         threshold = {
@@ -87,7 +119,13 @@ class Progress:
         # Serialize admission against pause requests from another process.
         with transaction(self.db):
             self.check()
-            emit(self.db, "AGENT_STARTED", {}, branch_id, role)
+            return emit(
+                self.db,
+                "AGENT_STARTED",
+                {**spec.model_dump(), "task": task, "briefs": briefs or []},
+                branch_id,
+                role,
+            )
 
     def call(self, role, branch_id, schema, data):
         # Workspaces, generated timestamps and prior draft appends can differ
@@ -110,7 +148,7 @@ class Progress:
 
     def save(self, role, branch_id, record):
         with transaction(self.db):
-            checkpoint(self.db, "inflight", self.step)
+            self.persist()
             self.budget.save()
             emit(self.db, "AGENT_CHECKPOINT", {"complete": "answer" in record}, branch_id, role)
 
@@ -126,6 +164,9 @@ class Progress:
                 (utcnow(),),
             )
             checkpoint(self.db, "pause_reason", reason)
+            actions = branch_actions(self.db)
+            if actions:
+                checkpoint(self.db, "next_action", actions[0])
             emit(
                 self.db,
                 "RUN_PAUSED",

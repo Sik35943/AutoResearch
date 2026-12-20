@@ -80,14 +80,16 @@ export default function TopicAdvisor({
   useEffect(() => {
     if (open && log.current) log.current.scrollTop = log.current.scrollHeight
   }, [open, history, busy, error])
-  async function send() {
-    const text = message.trim()
+  const [pendingText, setPendingText] = useState('')
+  async function send(revision?: string) {
+    const text = revision ?? message.trim()
     if (!text || busy || voice.active || sending.current || !director) return
     const form = box.current?.form
     if (!form) return
     const reserve = form.elements.namedItem('reserve') as HTMLInputElement
     if (!reserve.reportValidity()) return
     sending.current = true
+    setPendingText(text)
     setError('')
     setBusy(true)
     try {
@@ -120,7 +122,7 @@ export default function TopicAdvisor({
         { role: 'user', text },
         { role: 'assistant', text: answer.reply },
       ])
-      setMessage('')
+      if (!revision) setMessage('')
     } catch (e) {
       setError(e instanceof Error ? e.message : '生成失败，请重试。')
     } finally {
@@ -152,7 +154,9 @@ export default function TopicAdvisor({
         {!history.length && (
           <div className="advisor-intro">
             <strong>你想研究什么？</strong>
-            <p>一句话就够了。我会整理出课题名称、研究问题和验收标准，留出自主探索的空间。</p>
+            <p>
+              一句话就够了。我会提炼核心问题、必要约束和验收标准。背景资料由文献调研子代理在研究启动后另行检索。
+            </p>
             <p>有数据、限制条件或特别想验证的猜想，也可以一并告诉我。</p>
           </div>
         )}
@@ -163,7 +167,7 @@ export default function TopicAdvisor({
         ))}
         {busy && (
           <>
-            <div className="advisor-msg user">{message}</div>
+            <div className="advisor-msg user">{pendingText}</div>
             <div className="advisor-working">
               <LoaderCircle className="animate-spin" size={15} />
               正在整理草稿…
@@ -176,20 +180,37 @@ export default function TopicAdvisor({
           </div>
         )}
       </div>
-      {previous && (
-        <button
-          type="button"
-          className="advisor-undo"
-          disabled={busy || voice.active}
-          onClick={() => {
-            setDraft(previous)
-            setPrevious(draft)
-          }}
-        >
-          <Undo2 size={14} />
-          切换到上一版
-        </button>
-      )}
+      <div className="advisor-revisions">
+        {previous && (
+          <button
+            type="button"
+            className="advisor-undo"
+            disabled={busy || voice.active}
+            onClick={() => {
+              setDraft(previous)
+              setPrevious(draft)
+            }}
+          >
+            <Undo2 size={14} />
+            切换到上一版
+          </button>
+        )}
+        {draft.statement.trim() && (
+          <button
+            type="button"
+            className="advisor-undo"
+            disabled={!director || busy || voice.active}
+            title="请研究指导模型精简草稿，保留约束与验收标准"
+            onClick={() =>
+              void send(
+                '请精简当前草稿，保留我明确要求的目标、约束和可验证的验收条件。去掉重复背景、综述和未经指定的示例路线，不补充新假设。',
+              )
+            }
+          >
+            精简草稿
+          </button>
+        )}
+      </div>
       <div className="advisor-compose">
         <textarea
           ref={box}
@@ -226,7 +247,7 @@ export default function TopicAdvisor({
             className="ar-btn accent"
             title="Ctrl / ⌘ + Enter 发送"
             disabled={voice.active || !message.trim() || busy || !director}
-            onClick={send}
+            onClick={() => void send()}
           >
             <Send size={14} />
             {busy ? '生成中' : history.length ? '发送并修订' : '生成草稿'}

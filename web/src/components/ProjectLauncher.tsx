@@ -20,6 +20,7 @@ import TopicAdvisor, { CopyDraft, type Draft } from './TopicAdvisor'
 import { api } from '../api'
 import BudgetFields, { readLimits } from './BudgetFields'
 import VoiceInput from './VoiceInput'
+import { tokens } from './ResearchActivity'
 import {
   codexEfforts,
   standardEfforts,
@@ -53,6 +54,7 @@ const roles = {
   harvester: '成果回收',
   synthesizer: '综合',
   manuscript: '论文写作',
+  literature: '文献调研',
 }
 
 type CatalogEntry = {
@@ -643,8 +645,11 @@ function ProjectForm({
                 <BudgetFields />
                 <label className="check-line">
                   <input type="checkbox" name="exa" />
-                  允许将课题标题和检索词发至 Exa 搜索文献
+                  允许文献调研子代理将检索词发至 Exa 联网检索
                 </label>
+                <small>
+                  不勾选时只调研本地文献。研究开始后，有可用来源时才会调用调研模型，使用其额度。
+                </small>
               </>
             ) : mode === 'open' ? (
               <label>
@@ -882,6 +887,9 @@ export default function ProjectLauncher({ projects, active, choose, settings, do
                     <ChevronRight size={17} />
                   </div>
                   <p>{p.problem.statement}</p>
+                  <div className="tile-tokens">
+                    {tokens(p.usage)} · {p.usage?.calls ?? 0} 次调用
+                  </div>
                   <footer>
                     <i className={'dot ' + p.run_state.status} />
                     {labels[p.run_state.status]}

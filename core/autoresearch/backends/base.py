@@ -6,9 +6,10 @@ from collections.abc import Awaitable, Callable
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal, Protocol
+from uuid import UUID
 
 from jsonschema import Draft202012Validator, ValidationError
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from ..models.manifest import ModelPinSpec
 
@@ -51,6 +52,26 @@ class AgentInvocation(BaseModel):
     output_schema: dict | None = None
     attached_images: list[Path] = Field(default_factory=list)
     timeout_seconds: int = Field(default=900, gt=0)
+    native: bool = False
+    session_id: UUID | None = None
+    organize_for: Literal["explorer", "synthesizer", "director", "harvester"] | None = None
+
+    @property
+    def persistent_branch(self) -> bool:
+        return self.native and self.role in {"explorer", "synthesizer"}
+
+    @model_validator(mode="after")
+    def isolation(self):
+        if self.session_id and not self.persistent_branch:
+            raise ValueError("Only branch researchers can resume a CLI session")
+        if self.native and (
+            self.output_schema
+            or self.role not in {"director", "explorer", "synthesizer", "harvester", "manuscript"}
+        ):
+            raise ValueError("Native execution requires an unstructured research role")
+        if (self.role == "organizer") != (self.organize_for is not None):
+            raise ValueError("The organizer must inherit its author's pin")
+        return self
 
 
 class AgentResult(BaseModel):
@@ -60,6 +81,20 @@ class AgentResult(BaseModel):
     model: str
     duration_seconds: float
     events_log: list[dict] = Field(default_factory=list)
+    session_id: UUID | None = None
+
+
+def session_from(event: dict, backend: str) -> UUID | None:
+    if backend == "codex_cli" and event.get("type") == "thread.started":
+        value = event.get("thread_id")
+    elif backend == "agy_cli" and event.get("event") in {"init", "result"}:
+        payload = event.get(event["event"])
+        value = event.get("conversation_id") or (
+            payload.get("conversation_id") if isinstance(payload, dict) else None
+        )
+    else:
+        return None
+    return UUID(str(value)) if value else None
 
 
 Stream = Callable[[dict], Awaitable[None]]
@@ -108,12 +143,19 @@ def parse_result(
     data = None
     if req.output_schema is not None:
         try:
+            if not raw.strip():
+                raise ValueError("empty response")
             data = json.loads(raw)
             if not isinstance(data, dict):
                 raise TypeError("expected an object")
             Draft202012Validator(req.output_schema).validate(data)
         except (ValueError, TypeError, ValidationError) as exc:
-            detail = exc.message if isinstance(exc, ValidationError) else str(exc)
+            if isinstance(exc, ValidationError):
+                detail = f"field {exc.json_path} failed {exc.validator} validation"
+            elif isinstance(exc, json.JSONDecodeError):
+                detail = f"expected one JSON object (line {exc.lineno}, column {exc.colno}, {len(raw)} characters)"
+            else:
+                detail = str(exc)
             raise BackendError(
                 BackendErrorKind.SCHEMA_VIOLATION,
                 f"Invalid {req.role} response: {detail[:500]}",

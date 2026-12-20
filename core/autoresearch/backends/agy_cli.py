@@ -18,13 +18,25 @@ from .base import (
 
 
 def _extract_payload(envelope: dict, structured_requested: bool) -> str:
-    if structured_requested and envelope.get("structured_output") is not None:
-        return json.dumps(envelope["structured_output"], ensure_ascii=False)
     body = envelope.get("response", envelope.get("result", envelope))
+    if structured_requested:
+        for key in ("structured_output", "structuredOutput"):
+            if envelope.get(key) is not None:
+                body = envelope[key]
+                break
+        if isinstance(body, str):
+            body = body.strip().lstrip("\ufeff").strip()
+            fenced = re.fullmatch(
+                r"```(?:json)?\s*\n(.*?)\n\s*```", body, re.DOTALL | re.IGNORECASE
+            )
+            if fenced:
+                body = fenced[1].strip()
     return body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
 
 
 class AgyCLI:
+    supports_native = True
+
     def __init__(self, binary: str = "agy", auth_mode: str = "subscription"):
         self.binary = binary
         self.auth_mode = auth_mode
@@ -72,6 +84,7 @@ class AgyCLI:
         spec: ModelPinSpec,
         health: dict,
         schema_path: Path | None = None,
+        req: AgentInvocation | None = None,
     ) -> list[str]:
         check_pin(spec, "agy_cli")
         if health.get("supports_stream_input"):
@@ -82,11 +95,13 @@ class AgyCLI:
                 "stream-json",
                 "--sandbox",
             ]
-            if health.get("supports_disable_slash"):
+            if health.get("supports_disable_slash") and not (req and req.native):
                 args.append("--disable-slash-commands")
         else:
             args = ["-p", "-", "--output-format", "json", "--sandbox"]
         args.extend(["--model", spec.model])
+        if req and req.session_id:
+            args.extend(["--conversation", str(req.session_id)])
         if spec.reasoning_effort:
             effort_flag = health.get("effort_flag") or "--effort"
             args.extend([effort_flag, spec.reasoning_effort])
@@ -116,9 +131,10 @@ class AgyCLI:
         stream_mode = bool(health.get("supports_stream_input"))
         use_schema_flag = req.output_schema is not None and bool(health.get("supports_json_schema"))
         prompt = req.system_prompt + "\n\n" + req.prompt
-        if req.output_schema is not None and not use_schema_flag:
-            prompt += "\nReturn a single JSON object satisfying this schema:\n" + json.dumps(
-                req.output_schema
+        if req.output_schema is not None:
+            prompt += (
+                "\nReturn exactly one JSON object, without prose or markdown fences. Follow this schema:\n"
+                + json.dumps(req.output_schema)
             )
         stdin_payload = (
             json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
@@ -132,7 +148,7 @@ class AgyCLI:
                 schema_path.write_text(
                     json.dumps(req.output_schema, ensure_ascii=False), encoding="utf-8"
                 )
-            command = self.build_command(spec, health, schema_path)
+            command = self.build_command(spec, health, schema_path, req)
             raw, events, elapsed = await cli_utils.execute(
                 command,
                 self.environment(),

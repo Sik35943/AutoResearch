@@ -17,14 +17,15 @@ def select_branch(db: Connection) -> dict | None:
     """
     visits = dict(db.execute("SELECT niche_tag, sum(ucb_visits) FROM branches GROUP BY niche_tag"))
     log_n = math.log1p(sum(visits.values()))
+    active = {row[0] for row in db.execute("SELECT niche_tag FROM branches WHERE status='ACTIVE'")}
     elites = {}
-    for row in db.execute("SELECT * FROM branches WHERE status='PENDING' ORDER BY id"):
+    for row in db.execute("SELECT * FROM branches WHERE status='PENDING' ORDER BY created_at,id"):
         tag = row["niche_tag"]
         exploration = math.sqrt(2 * log_n / (1 + row["ucb_visits"]))
         diversity = math.sqrt(log_n / (1 + visits[tag]))
         # A bounded prior lets the Director boost a branch without starving its peers.
         prior = math.tanh(row["priority_score"] - 0.5)
-        score = row["ucb_value"] + exploration + diversity + prior
+        score = row["ucb_value"] + exploration + diversity + prior - (tag in active)
         if tag not in elites or score > elites[tag][0]:
             elites[tag] = score, row
     if not elites:
@@ -57,11 +58,18 @@ def match_wants(db: Connection) -> list[tuple[WantItem, BlackboardCard]]:
         want = WantItem.model_validate(decode_row(row))
         gap = _normalize(want.formal_gap)
         keywords = {_normalize(word) for word in want.keywords} - {""}
+        # A concurrent producer may have published after the requester's
+        # context snapshot but before the request itself was committed.
+        started = db.execute(
+            """SELECT MAX(timestamp) FROM events
+            WHERE event_type='STEP_STARTED' AND branch_id=? AND timestamp<=?""",
+            (want.requester_branch_id, want.created_at),
+        ).fetchone()[0]
         for entry in db.execute(
             """SELECT * FROM blackboard_cards
                WHERE tier='L2' AND verification_status='CRITIC_APPROVED' AND created_at >= ?
                ORDER BY created_at DESC, id DESC""",
-            (want.created_at,),
+            (started or want.created_at,),
         ):
             text = _normalize(entry["title"]) + "\n" + _normalize(entry["statement"])
             if _mentions(text, gap) or (keywords and all(_mentions(text, k) for k in keywords)):

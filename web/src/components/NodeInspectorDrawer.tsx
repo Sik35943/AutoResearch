@@ -101,6 +101,22 @@ function BranchContent({ data, projectId }: { data: NodeDetail; projectId: strin
           <p className="node-muted">暂无推导笔记</p>
         )}
       </section>
+      {!!data.reports?.length && (
+        <section>
+          <h3>
+            <NotebookPen size={16} />
+            原始研究报告 <small>L0 · 未经独立验证</small>
+          </h3>
+          {data.reports.map((report, i) => (
+            <details key={report.uri} open={i === 0}>
+              <summary>
+                {new Date(report.timestamp).toLocaleString()} · {report.role}
+              </summary>
+              <Markdown projectId={projectId}>{report.content}</Markdown>
+            </details>
+          ))}
+        </section>
+      )}
       {blobs.length > 0 && (
         <section>
           <h3>

@@ -13,10 +13,13 @@ from fastapi.responses import FileResponse
 from filelock import FileLock, Timeout
 
 from ..engine.guardrails import get_checkpoint
+from ..engine.literature import batches
+from ..engine.progress import branch_actions
 from ..engine.runner import budget_completed
 from ..models.tree import BranchNode
 from ..storage.capsule import load_manifest, resolve_uri, to_uri
 from ..storage.db import connect, decode_row, state
+from .activity import history
 from .routes_projects import resolve_project
 
 router = APIRouter(prefix="/api/projects/{project_id}")
@@ -60,6 +63,9 @@ def tree(project_id: str):
             run["status"] = "PAUSED"
             run["pause_reason"] = "budget"
         run["next_action"] = get_checkpoint(db, "next_action")
+        run["branch_actions"] = branch_actions(db)
+        if not run["next_action"] and run["branch_actions"]:
+            run["next_action"] = run["branch_actions"][0]
         if get_checkpoint(db, "manuscript_pending"):
             run["next_action"] = {"role": "manuscript", "branch_id": None}
         run["quota_remaining"] = get_checkpoint(db, "quota_remaining")
@@ -79,10 +85,15 @@ def tree(project_id: str):
             try:
                 with FileLock(resolve_uri(root, "capsule://.lock"), timeout=0):
                     run["status"] = "PAUSED"
+                    run["active_branch_ids"] = []
             except Timeout:
                 pass
         run["elapsed_seconds"] = _elapsed(db, run)
         nodes = [decode_row(row) for row in db.execute("SELECT * FROM branches ORDER BY rowid")]
+        if run["status"] == "PAUSED":
+            for node in nodes:
+                if node["status"] == "ACTIVE":
+                    node["status"] = "INTERRUPTED"
         edges = [
             {"source": parent, "target": node["id"]}
             for node in nodes
@@ -90,6 +101,33 @@ def tree(project_id: str):
             if parent
         ]
         return {"nodes": nodes, "edges": edges, "run_state": run}
+
+
+@router.get("/literature")
+def literature(project_id: str, before: int | None = Query(None, gt=0, le=99_999_999)):
+    root = resolve_project(project_id)
+    with closing(connect(root)) as db:
+        rows = batches(db, limit=6, before=before)
+        enabled = load_manifest(root).execution.enabled_tools
+        return {
+            "batches": rows[:5],
+            "before": rows[4]["number"] if len(rows) > 5 else None,
+            "online": enabled.exa_search,
+            "local": enabled.local_references,
+        }
+
+
+@router.get("/activity")
+def activity(
+    project_id: str,
+    before: int | None = Query(None, gt=0),
+    limit: int = Query(40, ge=1, le=100),
+    role: str | None = None,
+):
+    root = resolve_project(project_id)
+    with closing(connect(root)) as db:
+        db.execute("BEGIN")
+        return history(db, load_manifest(root), limit, before, role)
 
 
 @router.get("/branches/{branch_id}")
@@ -123,6 +161,25 @@ def inspect_branch(project_id: str, branch_id: str):
         return path.read_text(encoding="utf8", errors="replace") if path.is_file() else ""
 
     scripts = []
+    reports = []
+    for event in reversed(logs):
+        if event["event_type"] != "REPORT_WRITTEN":
+            continue
+        uri = event["payload"]["report_uri"]
+        if not uri.startswith(node.workspace_uri + "/research/") or not uri.endswith("/report.md"):
+            raise ValueError("Unexpected report URI")
+        path = resolve_uri(root, uri)
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != event["payload"]["sha256"]:
+            raise HTTPException(409, "Research report checksum mismatch")
+        reports.append(
+            {
+                "timestamp": event["timestamp"],
+                "role": event["actor_role"],
+                "uri": uri,
+                "content": raw.decode(),
+            }
+        )
     for source in sorted(resolve_uri(root, node.workspace_uri + "/scripts").glob("*")):
         if source.suffix.lower() in {".py", ".lean", ".smt2"} and source.is_file():
             scripts.append(
@@ -137,6 +194,7 @@ def inspect_branch(project_id: str, branch_id: str):
         "notes": read("notes.md"),
         "brief": read("brief.md"),
         "scripts": scripts,
+        "reports": reports,
         "logs": logs,
         "blobs": list(blobs.values()),
     }

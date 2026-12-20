@@ -81,6 +81,7 @@ export type GraphItem = {
   move?: string
   label?: string
   meta?: string
+  depth?: number
 }
 type GraphNode = Node<GraphItem, 'item'>
 type Link = { source: string; target: string; relation?: string }
@@ -97,10 +98,11 @@ const Item = memo(function Item({ data, selected }: NodeProps<GraphNode>) {
       data-move={data.move}
       data-selected={selected}
     >
-      <Handle type="target" position={Position.Top} />
+      {data.status !== 'TOPIC' && <Handle type="target" position={Position.Top} />}
       <div className="ar-node-top">
-        <code>{data.id}</code>
-        <StatusBadge status={data.status} />
+        <code title={data.id}>{data.status === 'TOPIC' ? '研究课题' : data.id}</code>
+        {data.depth && <small>第 {data.depth} 层</small>}
+        {data.status !== 'TOPIC' && <StatusBadge status={data.status} />}
       </div>
       <strong title={data.title}>{data.title}</strong>
       <div className="ar-node-bottom">

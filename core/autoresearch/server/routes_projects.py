@@ -17,6 +17,7 @@ from pydantic import Field, ValidationError
 from starlette.background import BackgroundTask
 
 from .. import config
+from ..engine.activity import usage_summary
 from ..models.common import Record, Text
 from ..models.manifest import Execution, Manifest, ModelPolicy, Problem
 from ..storage.capsule import (
@@ -105,6 +106,7 @@ def project_info(root: Path) -> dict:
             "path": str(root),
             "run_state": state(db),
             "counts": dict(counts),
+            "usage": usage_summary(db),
         }
 
 

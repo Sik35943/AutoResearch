@@ -15,6 +15,8 @@ const reasons: Record<string, string> = {
   no_pending_branches: '当前没有待执行分支',
 }
 const actions: Record<string, string> = {
+  literature: '文献调研',
+  organizer: '成果整理（复用已保存的研究报告）',
   manuscript: '论文写作',
   critic: '独立评审',
   explorer: '探索',
@@ -48,9 +50,12 @@ export default function TopControlBar({
     (limits.max_iterations !== null && run.iteration >= limits.max_iterations) ||
     (limits.max_wall_hours !== null && (run.elapsed_seconds ?? 0) >= limits.max_wall_hours * 3600)
   const next = run.next_action
-  const step = next
-    ? [next.branch_id, actions[next.role] ?? next.role].filter(Boolean).join(' · ')
-    : ''
+  const step =
+    run.branch_actions?.length && next?.role !== 'manuscript'
+      ? run.branch_actions.map((a) => a.branch_id + ' · ' + (actions[a.role] ?? a.role)).join('，')
+      : next
+        ? [next.branch_id, actions[next.role] ?? next.role].filter(Boolean).join(' · ')
+        : ''
   const edit = () => {
     setEditing(true)
     setError('')

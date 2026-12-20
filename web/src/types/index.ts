@@ -28,6 +28,7 @@ export interface RunState {
   limits?: Limits
   pause_reason?: string | null
   next_action?: { role: string; branch_id: string | null } | null
+  branch_actions?: { role: string; branch_id: string }[]
   quota_remaining?: number | null
   quota_backend?: string | null
   status:
@@ -49,7 +50,13 @@ export interface RunState {
   stagnation_counter: number
   elapsed_seconds?: number
 }
+export interface TokenUsage {
+  calls: number
+  reported: number
+  total: number
+}
 export interface Project {
+  usage?: TokenUsage
   project_id: string
   name: string
   path: string
@@ -117,6 +124,7 @@ export interface ResearchEvent {
   payload: Record<string, unknown>
 }
 export interface NodeDetail {
+  reports?: { timestamp: string; role: string; uri: string; content: string }[]
   branch: Branch
   notes: string
   brief: string

@@ -1,0 +1,378 @@
+"""Concurrency proofs use synchronization barriers, never elapsed-time guesses."""
+
+import asyncio
+import json
+from contextlib import closing
+
+import pytest
+from fastapi.testclient import TestClient
+
+from autoresearch.backends.base import BackendError, BackendErrorKind
+from autoresearch.backends.mock import MockBackend
+from autoresearch.config import MachineConfig, register_project
+from autoresearch.engine import progress
+from autoresearch.engine.guardrails import checkpoint, get_checkpoint
+from autoresearch.engine.runner import Runner
+from autoresearch.server.app import create_app
+from autoresearch.storage.capsule import (
+    create_capsule,
+    load_manifest,
+    manifest_bytes,
+    pack_capsule,
+    unpack_capsule,
+)
+from autoresearch.storage.db import connect, decode_row, state, transaction
+
+
+def proposal(name):
+    return {
+        "title": name,
+        "epistemic_move": "DEEP_DERIVATION",
+        "niche_tag": name,
+        "hypothesis": "Test " + name,
+    }
+
+
+def init(names="ABC"):
+    return {
+        "initial_axioms": [],
+        "known_barriers": [],
+        "hidden_assumptions": [],
+        "branches": [proposal(k) for k in names],
+    }
+
+
+def split(*children):
+    return {
+        "outcome": "SPAWN_CHILDREN",
+        "child_branches": [proposal(k) for k in children],
+        "summary_markdown": "parent evidence " + children[0],
+    }
+
+
+def done(label):
+    return {
+        "outcome": "SUBMIT_CANDIDATE",
+        "summary_markdown": label,
+        "candidate_cards": [
+            {"tier": "L1", "card_type": "idea", "statement": label, "title": label}
+        ],
+    }
+
+
+@pytest.fixture
+def root(tmp_path, manifest):
+    manifest.execution.enabled_tools.exa_search = False
+    return create_capsule(tmp_path / "tree.arproj", manifest)
+
+
+def runner(root, backend, count=3):
+    return Runner(root, backend, MachineConfig(tools={"max_parallel_workers": count}))
+
+
+def query(root, sql):
+    with closing(connect(root)) as db:
+        return [decode_row(row) for row in db.execute(sql)]
+
+
+async def test_horizontal_and_vertical_work_while_siblings_are_still_running(root):
+    arrivals = set()
+    all_started = asyncio.Event()
+    deep = asyncio.Event()
+    release = asyncio.Event()
+
+    async def script(spec, req):
+        data = json.loads(req.prompt)
+        if req.role == "director":
+            return (
+                init()
+                if data["step"] == "AXIOM_INIT"
+                else {
+                    "completed": not any(b["status"] == "PENDING" for b in data["branches"]),
+                    "summary_markdown": "review remaining children",
+                }
+            )
+        name = data["branch"]["title"]
+        arrivals.add(name)
+        if {"A", "B", "C"} <= arrivals:
+            all_started.set()
+        if name == "A":
+            await all_started.wait()
+            return split("A.1")
+        if name == "A.1":
+            assert data["parents"][0]["summary"] == "parent evidence A.1"
+            return split("A.1.1", "A.1.2")
+        if name == "A.1.1":
+            assert data["parents"][0]["id"] == "B-001.1"
+            deep.set()
+        await release.wait()
+        return done(name)
+
+    run = runner(root, MockBackend(script))
+    task = asyncio.create_task(run.run())
+    try:
+        await asyncio.wait_for(deep.wait(), 6)
+        assert not task.done()
+        with closing(connect(root)) as db:
+            assert set(state(db)["active_branch_ids"]) == {"B-002", "B-003", "B-001.1.1"}
+            assert state(db)["iteration"] == 2
+        register_project(root)
+        with TestClient(create_app()) as api:
+            base = "/api/projects/" + load_manifest(root).project_id
+            tree = api.get(base + "/tree").json()
+            assert {"source": "B-001.1", "target": "B-001.1.2"} in tree["edges"]
+            items = api.get(base + "/activity?role=explorer").json()["items"]
+            assert {x["branch_id"] for x in items if x["status"] == "active"} == {
+                "B-002",
+                "B-003",
+                "B-001.1.1",
+            }
+    finally:
+        release.set()
+        result = await asyncio.wait_for(task, 8)
+    assert result["status"] == "COMPLETED", result
+    assert result["iteration"] == 6 and len(arrivals) == 6
+    cards = query(root, "SELECT * FROM blackboard_cards")
+    assert len({c["id"] for c in cards}) == len(cards) == 4
+    assert not result["active_branch_ids"]
+    with TestClient(create_app()) as api:
+        items = api.get(base + "/activity?role=explorer").json()["items"]
+        assert all(item["status"] == "done" for item in items)
+        assert all(
+            next(n["title"] for n in tree["nodes"] if n["id"] == item["branch_id"])
+            in item["report"]
+            for item in items
+            if item["branch_id"] in ("B-002", "B-003")
+        )
+
+
+async def test_concurrent_pause_saves_independent_steps_and_resume_after_move(root, tmp_path):
+    gate = asyncio.Event()
+    release = asyncio.Event()
+    seen = []
+
+    async def script(spec, req):
+        if req.role == "director":
+            return init()
+        name = json.loads(req.prompt)["branch"]["title"]
+        seen.append(name)
+        if len(seen) == 3:
+            gate.set()
+        await release.wait()
+        return {"outcome": "DEAD_END", "summary_markdown": "notes " + name}
+
+    run = runner(root, MockBackend(script))
+    task = asyncio.create_task(run.run())
+    await asyncio.wait_for(gate.wait(), 5)
+    assert run.pause()["status"] == "PAUSING"
+    release.set()
+    result = await asyncio.wait_for(task, 6)
+    assert result["status"] == "PAUSED" and result["iteration"] == 0
+    assert len(query(root, "SELECT key FROM checkpoints WHERE key GLOB 'inflight:*'")) == 3
+    assert len(query(root, "SELECT key FROM checkpoints WHERE key GLOB 'next_action:*'")) == 3
+    assert not query(root, "SELECT id FROM blackboard_cards")
+    other = unpack_capsule(pack_capsule(root, tmp_path / "tree.zip"), tmp_path / "copy")
+    visited = []
+
+    async def recover(spec, req):
+        if req.role == "director":
+            return {"completed": True, "summary_markdown": "done"}
+        assert req.role == "harvester"
+        data = json.loads(req.prompt)
+        assert data["private_notes"] == "notes " + data["branch"]["title"]
+        visited.append(data["branch"]["id"])
+        return {"candidate_cards": []}
+
+    result = await runner(other, MockBackend(recover), 2).resume()
+    assert result["status"] == "COMPLETED" and result["iteration"] == 3, result
+    assert len(set(visited)) == 3
+    assert not query(
+        other, "SELECT key FROM checkpoints WHERE key GLOB 'inflight:*' OR key GLOB 'next_action:*'"
+    )
+
+
+async def test_first_error_fences_all_workers_and_preserves_resumption(root):
+    blocked = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def script(spec, req):
+        if req.role == "director":
+            return init("AB")
+        data = json.loads(req.prompt)
+        if data["branch"]["title"] == "A":
+            blocked.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        await blocked.wait()
+        raise BackendError(BackendErrorKind.RATE_LIMITED, "HTTP 429", spec.backend, spec.model)
+
+    result = await asyncio.wait_for(runner(root, MockBackend(script)).run(), 5)
+    assert result["status"] == "PAUSED_ON_ERROR" and cancelled.is_set()
+    assert not result["active_branch_ids"] and result["iteration"] == 0
+    assert {x["status"] for x in query(root, "SELECT status FROM branches")} == {"INTERRUPTED"}
+    assert not query(root, "SELECT id FROM blackboard_cards")
+    assert query(root, "SELECT branch_id FROM events WHERE event_type='RUN_HALTED_ON_ERROR'") == [
+        {"branch_id": "B-002"}
+    ]
+    recovered = await runner(
+        root, MockBackend([done("A"), done("B"), {"completed": True, "summary_markdown": "done"}])
+    ).resume()
+    assert recovered["status"] == "COMPLETED" and recovered["iteration"] == 2, recovered
+
+
+async def test_quota_drains_other_live_call_and_never_starts_c(root, monkeypatch):
+    m = load_manifest(root)
+    m.execution.codex_reserve_percent = 10
+    (root / "manifest.yaml").write_bytes(manifest_bytes(m))
+    seen = []
+    waiting = asyncio.Event()
+    low = asyncio.Event()
+    release = asyncio.Event()
+
+    async def quota(cfg, spec):
+        if waiting.is_set():
+            low.set()
+            return 5
+        return 90
+
+    monkeypatch.setattr(progress, "subscription_remaining", quota)
+
+    async def respond(spec, req):
+        if req.role == "director":
+            return init()
+        name = json.loads(req.prompt)["branch"]["title"]
+        seen.append(name)
+        waiting.set()
+        await release.wait()
+        return done(name)
+
+    task = asyncio.create_task(runner(root, MockBackend(respond), 2).run())
+    await asyncio.wait_for(low.wait(), 4)
+    assert not task.done()
+    release.set()
+    result = await task
+    assert result["status"] == "PAUSED" and result["iteration"] == 1, result
+    assert seen == ["A"]
+    with closing(connect(root)) as db:
+        assert get_checkpoint(db, "pause_reason") == "quota_reserve"
+        assert get_checkpoint(db, "inflight:B-002")["branch_id"] == "B-002"
+
+
+async def test_director_can_add_a_deeper_child_and_a_new_root(root):
+    reviews = 0
+
+    async def script(spec, req):
+        nonlocal reviews
+        data = json.loads(req.prompt)
+        if data["step"] == "AXIOM_INIT":
+            return init("AB")
+        if req.role == "director":
+            reviews += 1
+            if reviews == 1:
+                return {
+                    "branches": [
+                        {**proposal("follow"), "parent_id": "B-002"},
+                        proposal("independent"),
+                    ],
+                    "summary_markdown": "extend",
+                }
+            return {"completed": True, "summary_markdown": "end"}
+        return done(data["branch"]["title"])
+
+    result = await runner(root, MockBackend(script)).run()
+    assert result["status"] == "COMPLETED", result
+    assert query(root, "SELECT id,parent_id FROM branches WHERE title='follow'") == [
+        {"id": "B-002.1", "parent_id": "B-002"}
+    ]
+    assert query(root, "SELECT parent_id FROM branches WHERE title='independent'") == [
+        {"parent_id": None}
+    ]
+
+
+async def test_old_checkpoint_migrates_without_calling_author_again(root):
+    async def respond(spec, req):
+        if req.role == "director":
+            return init("AB")
+        Runner(root).pause()
+        return {"outcome": "DEAD_END", "summary_markdown": "old draft"}
+
+    result = await runner(root, MockBackend(respond), 1).run()
+    assert result["status"] == "PAUSED"
+    with closing(connect(root)) as db, transaction(db):
+        checkpoint(db, "inflight", get_checkpoint(db, "inflight:B-001"))
+        db.execute(
+            "DELETE FROM checkpoints WHERE key GLOB 'inflight:*' OR key GLOB 'next_action:*'"
+        )
+    calls = MockBackend(
+        [{"candidate_cards": []}, done("B"), {"completed": True, "summary_markdown": "done"}]
+    )
+    result = await runner(root, calls, 1).resume()
+    assert result["status"] == "COMPLETED", result
+    assert calls.calls[0][1].role == "harvester"
+
+
+async def test_parallel_critics_and_child_citations(root):
+    critics = set()
+    both = asyncio.Event()
+    first_done = asyncio.Event()
+
+    async def answer(spec, req):
+        data = json.loads(req.prompt)
+        if req.role == "director":
+            if data["step"] == "AXIOM_INIT":
+                return init("AB")
+            return {"completed": True, "summary_markdown": "all checked"}
+        if req.role == "critic":
+            name = data["candidate"]["title"]
+            assert "previous_notes" not in data and data["sandbox"]["exit_code"] == 0
+            critics.add(req.workdir)
+            if len(critics) == 2:
+                both.set()
+            await both.wait()
+            if name == "A":
+                await first_done.wait()
+            else:
+                first_done.set()
+            return {"verdict": "PROMOTE_L2", "reason": "checked " + name}
+        name = data["branch"]["title"]
+        if name == "child":
+            assert data["parents"][0]["id"] == "B-001"
+            assert "A" in [card["title"] for card in data["cards"]]
+            return done("child")
+        output = done(name)
+        output["candidate_cards"][0].update(tier="L2", repro_script=f"assert len('{name}') == 1")
+        if name == "A":
+            output["child_branches"] = [proposal("child")]
+        return output
+
+    result = await asyncio.wait_for(runner(root, MockBackend(answer), 2).run(), 12)
+    assert result["status"] == "COMPLETED" and result["iteration"] == 3, result
+    assert len(critics) == 2
+    cards = query(
+        root, "SELECT id,title,verification_evidence_json FROM blackboard_cards WHERE tier='L2'"
+    )
+    assert len(cards) == 2 and len({c["id"] for c in cards}) == 2
+    for c in cards:
+        assert c["verification_evidence"]["critic"]["reason"] == "checked " + c["title"]
+    assert query(root, "SELECT card_id FROM branch_cards WHERE branch_id='B-001.1'") == [
+        {"card_id": next(c["id"] for c in cards if c["title"] == "A")}
+    ]
+
+
+async def test_iteration_budget_reserved_across_parallel_slots(root):
+    m = load_manifest(root)
+    m.execution.max_iterations = 2
+    (root / "manifest.yaml").write_bytes(manifest_bytes(m))
+    barrier = asyncio.Barrier(2)
+
+    async def reply(spec, req):
+        if req.role == "director":
+            return init("ABC")
+        await barrier.wait()
+        return done(json.loads(req.prompt)["branch"]["title"])
+
+    result = await asyncio.wait_for(runner(root, MockBackend(reply), 3).run(), 5)
+    assert result["status"] == "PAUSED" and result["iteration"] == 2, result
+    assert query(root, "SELECT id FROM branches WHERE status='PENDING'") == [{"id": "B-003"}]

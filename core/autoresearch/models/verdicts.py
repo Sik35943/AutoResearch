@@ -87,9 +87,13 @@ class NichePriority(Record):
     priority_score: float
 
 
+class DirectedBranch(BranchProposal):
+    parent_id: Identifier | None = None
+
+
 class DirectorOutput(Record):
     completed: StrictBool = False
-    branches: list[BranchProposal] = Field(default_factory=list)
+    branches: list[DirectedBranch] = Field(default_factory=list)
     prune: list[Identifier] = Field(default_factory=list)
     priorities: list[NichePriority] = Field(default_factory=list)
     summary_markdown: Text

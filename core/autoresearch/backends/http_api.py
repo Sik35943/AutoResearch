@@ -231,7 +231,10 @@ class HTTPBackend:
                 spec.model,
             ) from None
         event = {"type": "response.completed", "model": spec.model}
-        result = parse_result(spec, req, raw, monotonic() - start, [event])
+        key_name = "usageMetadata" if gemini else "usage"
+        if isinstance(body.get(key_name), dict):
+            event[key_name] = body[key_name]
         if on_stream:
             await on_stream(event)
+        result = parse_result(spec, req, raw, monotonic() - start, [event])
         return result

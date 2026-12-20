@@ -1,6 +1,5 @@
 """Reproduce a candidate and request independent review before the caller's commit."""
 
-import asyncio
 import hashlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,6 +9,7 @@ from ..storage.capsule import portable_text, resolve_uri
 from ..storage.db import atomic_write
 from ..tools.formal_verifiers import verify_formal
 from ..tools.python_sandbox import run_python
+from ..tools.registry import run_blocking
 
 _TOOLS = {".py": "python_sandbox", ".lean": "lean4", ".smt2": "z3"}
 
@@ -42,7 +42,7 @@ async def _probe(ctx, branch_id, source, extension=".py") -> dict:
     if getattr(limits.enabled_tools, tool) is False:
         return {"exit_code": None, "stderr": f"{tool} disabled", "blobs": []}
     if tool == "python_sandbox":
-        result = await asyncio.to_thread(
+        result = await run_blocking(
             run_python,
             ctx.root,
             branch_id,
@@ -54,7 +54,7 @@ async def _probe(ctx, branch_id, source, extension=".py") -> dict:
         )
         return result.model_dump(mode="json")
     with TemporaryDirectory(prefix="ar-proof-") as folder:
-        proof = await asyncio.to_thread(
+        proof = await run_blocking(
             verify_formal, Path(folder), tool, source, limits.sandbox_timeout_seconds
         )
     return {

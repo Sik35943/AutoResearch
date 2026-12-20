@@ -23,6 +23,10 @@ def verify_policy(ctx):
     policy = ctx.manifest.model_policy
     saved = get_checkpoint(ctx.db, "policy")
     current = policy.model_dump(mode="json")
+    if saved is not None:
+        # Older checkpoints predate the literature role. Only a null override
+        # is equivalent to its absence; all previously pinned tuples remain exact.
+        saved["role_overrides"].setdefault("literature", None)
     if saved is not None and saved != current:
         pin = saved["default"]
         raise BackendError(
@@ -54,6 +58,8 @@ class Budget:
         self.ctx = ctx
         self.elapsed = get_checkpoint(ctx.db, "elapsed", 0.0)
         self.start = monotonic()
+        self.stop_reason = None
+        self.failed = False
 
     def save(self):
         checkpoint(self.ctx.db, "elapsed", self.used())
@@ -70,7 +76,7 @@ class Budget:
         return None
 
 
-def halt(ctx, exc, budget=None):
+def halt(ctx, exc, budget=None, branch_id=None):
     db = ctx.db
     spec = ctx.manifest.model_policy.for_role(ctx.role)
     if not isinstance(exc, BackendError):
@@ -93,7 +99,14 @@ def halt(ctx, exc, budget=None):
     with transaction(db):
         if budget:
             budget.save()
-        active = db.execute("SELECT id FROM branches WHERE status='ACTIVE'").fetchone()
+        if branch_id:
+            checkpoint(
+                db,
+                "next_action",
+                get_checkpoint(
+                    db, "next_action:" + branch_id, {"role": ctx.role, "branch_id": branch_id}
+                ),
+            )
         db.execute(
             "UPDATE branches SET status='INTERRUPTED', updated_at=? WHERE status='ACTIVE'",
             (utcnow(),),
@@ -104,4 +117,4 @@ def halt(ctx, exc, budget=None):
           active_branch_ids_json='[]'""",
             (utcnow(), exc.kind.value, message, exc.backend, exc.model),
         )
-        emit(db, "RUN_HALTED_ON_ERROR", payload, active[0] if active else None, ctx.role)
+        emit(db, "RUN_HALTED_ON_ERROR", payload, branch_id, ctx.role)

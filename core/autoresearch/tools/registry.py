@@ -50,6 +50,7 @@ def tool_manifest(config: MachineConfig):
 def allowed_tools(config: MachineConfig, execution: Execution, role: str) -> list[str]:
     caps = tool_manifest(config)
     allowed = {
+        "literature": [],
         "director": ["exa_search", "local_references"],
         "manuscript": ["latex_compile", "local_references"],
         "critic": ["python_sandbox", "z3", "lean4"],
@@ -60,6 +61,16 @@ def allowed_tools(config: MachineConfig, execution: Execution, role: str) -> lis
         for name in allowed
         if getattr(execution.enabled_tools, name) is not False and caps.get(keys.get(name, name))
     ]
+
+
+async def run_blocking(function, *args, **kwargs):
+    """Don't release the capsule lock while a cancelled worker still writes files."""
+    task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.gather(task, return_exceptions=True)
+        raise
 
 
 async def use_tool(
@@ -78,7 +89,7 @@ async def use_tool(
     if call.name == "python_sandbox":
         if not branch_id:
             raise ValueError("probe requires a branch")
-        result = await asyncio.to_thread(
+        result = await run_blocking(
             run_python,
             root,
             branch_id,
@@ -92,10 +103,10 @@ async def use_tool(
     if call.name == "exa_search":
         return await exa_search(call.input, api_key_env=config.tools.exa_api_key_env)
     if call.name == "local_references":
-        return {"results": await asyncio.to_thread(ref_search, root, call.input)}
+        return {"results": await run_blocking(ref_search, root, call.input)}
     if call.name == "latex_compile":
         from ..storage.db import atomic_write
 
         atomic_write(workdir / "main.tex", call.input.encode())
-        return await asyncio.to_thread(compile_latex, workdir, timeout)
-    return await asyncio.to_thread(verify_formal, workdir, call.name, call.input, timeout)
+        return await run_blocking(compile_latex, workdir, timeout)
+    return await run_blocking(verify_formal, workdir, call.name, call.input, timeout)

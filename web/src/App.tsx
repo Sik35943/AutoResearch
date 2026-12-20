@@ -11,7 +11,13 @@ import {
   X,
   Network,
   LoaderCircle,
+  MessagesSquare,
 } from 'lucide-react'
+import ResearchActivity, {
+  CurrentWork,
+  tokens,
+  type ActivityPage,
+} from './components/ResearchActivity'
 import ProjectLauncher from './components/ProjectLauncher'
 import TopControlBar, { activeRun } from './components/TopControlBar'
 import ExplorationTreeView from './components/ExplorationTreeView'
@@ -28,6 +34,7 @@ const tabs = [
   { label: '共享黑板', Icon: PanelsTopLeft },
   { label: '参考文献', Icon: BookOpen },
   { label: '研究产物', Icon: Files },
+  { label: '研究动态', Icon: MessagesSquare },
 ]
 
 function Workspace({
@@ -48,6 +55,7 @@ function Workspace({
   const [tab, setTab] = useState(0),
     [node, setNode] = useState(''),
     [issue, setIssue] = useState('')
+  const [activity, setActivity] = useState<ActivityPage>()
   const [tree, setTree] = useState<Tree>(),
     [board, setBoard] = useState<Board>({ cards: [], dependencies: [], wants: [] })
   const [rev, setRev] = useState(0),
@@ -79,6 +87,15 @@ function Workspace({
   )
   const online = useEvents(id, event)
   useEffect(() => () => clearTimeout(timer.current), [])
+  useEffect(() => {
+    const controller = new AbortController()
+    api<ActivityPage>(base + '/activity', { signal: controller.signal })
+      .then(setActivity)
+      .catch((e) => {
+        if (!controller.signal.aborted) setIssue(String(e))
+      })
+    return () => controller.abort()
+  }, [base, rev])
   useEffect(() => {
     const abort = new AbortController()
     const opts = { signal: abort.signal }
@@ -129,6 +146,13 @@ function Workspace({
         </div>
         <div>
           <button
+            className="ar-btn usage-chip"
+            title="查看项目累计用量和全部研究动态"
+            onClick={() => setTab(4)}
+          >
+            {tokens(activity?.usage ?? project.usage)}
+          </button>
+          <button
             className="ar-btn"
             disabled={busy || activeRun(run)}
             onClick={() => execute('pack')}
@@ -142,6 +166,9 @@ function Workspace({
         </div>
       </div>
       <TopControlBar project={project} run={run} execute={execute} busy={busy} />
+      {tab !== 4 && (
+        <CurrentWork page={activity} open={() => setTab(4)} running={activeRun(run) || writing} />
+      )}
       {issue && (
         <div className="ar-error" role="alert">
           {issue}
@@ -169,7 +196,7 @@ function Workspace({
       <div className="ar-canvas">
         {tab === 0 &&
           (tree?.nodes.length ? (
-            <ExplorationTreeView tree={tree} onSelect={setNode} />
+            <ExplorationTreeView tree={tree} title={project.problem.title} onSelect={setNode} />
           ) : (
             <div className="ar-blank">
               <article>
@@ -185,8 +212,16 @@ function Workspace({
                 <small>
                   {activeRun(run)
                     ? '正在整理初始公理、已知障碍与探索方向…'
-                    : '开始运行后，探索分支将在这里实时展开。'}
+                    : run.status === 'PAUSED_ON_ERROR'
+                      ? '初始化未完成，尚未建立探索分支。可以查看上次调用记录。'
+                      : '开始运行后，探索分支将在这里实时展开。'}
                 </small>
+                {activity?.usage.calls ? (
+                  <button className="ar-btn" onClick={() => setTab(4)}>
+                    <MessagesSquare size={15} />
+                    查看研究动态
+                  </button>
+                ) : null}
                 <button className="ar-btn" onClick={() => setTab(2)}>
                   <BookOpen size={15} />
                   管理参考文献
@@ -202,6 +237,15 @@ function Workspace({
             revision={rev}
             busy={busy || activeRun(run) || run.status === 'PAUSED_ON_ERROR'}
             onGenerate={() => execute('manuscript')}
+          />
+        )}
+        {tab === 4 && (
+          <ResearchActivity
+            project={project}
+            page={activity}
+            revision={rev}
+            running={activeRun(run) || writing}
+            select={setNode}
           />
         )}
       </div>
@@ -220,7 +264,7 @@ function Workspace({
           <SquareTerminal size={15} />
           事件日志 {showLogs ? '−' : '+'}
         </button>
-        <span>{events[0]?.event_type}</span>
+        <button onClick={() => setTab(4)}>研究动态 · {activity?.usage.calls ?? 0} 次调用</button>
         <span className="spacer" />
         <i className={'dot ' + (online ? 'RUNNING' : '')} />
         {online ? '实时连接' : '正在重连'}

@@ -209,3 +209,12 @@
     flex: auto;
   }
 }
+.advisor-revisions {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+.advisor-revisions:empty {
+  display: none;
+}

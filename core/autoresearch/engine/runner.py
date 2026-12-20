@@ -1,7 +1,9 @@
 """A single writer per capsule. No SQL write transaction spans a model call."""
 
+import asyncio
 import json
 from contextlib import closing, contextmanager
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -29,11 +31,10 @@ from ..storage.db import (
     transaction,
     utcnow,
 )
-from ..storage.references import search_references
-from ..tools.exa_search import exa_search
 from .critic import evaluate
 from .guardrails import Budget, checkpoint, clean, get_checkpoint, halt, verify_policy
-from .progress import Drain, Progress, clear_step
+from .literature import brief, survey_if_due
+from .progress import Drain, Progress, clear_step, migrate_branch
 from .prompts import Context
 from .scheduler import director_digest, match_wants, relevant_cards, select_branch
 
@@ -49,6 +50,8 @@ def _next(db, table, prefix):
 def _spawn(ctx, proposal: BranchProposal, parent=None):
     db = ctx.db
     if parent:
+        if not db.execute("SELECT 1 FROM branches WHERE id=?", (parent,)).fetchone():
+            raise ValueError("Unknown parent branch")
         i = 1
         while db.execute("SELECT 1 FROM branches WHERE id=?", (f"{parent}.{i}",)).fetchone():
             i += 1
@@ -60,8 +63,21 @@ def _spawn(ctx, proposal: BranchProposal, parent=None):
     for other in proposal.merged_from:
         if not db.execute("SELECT 1 FROM branches WHERE id=?", (other,)).fetchone():
             raise ValueError("Unknown synthesis parent")
-    node = BranchNode(id=bid, parent_id=parent, **proposal.model_dump(exclude={"depends_on"}))
+    node = BranchNode(
+        id=bid, parent_id=parent, **proposal.model_dump(exclude={"depends_on", "parent_id"})
+    )
     insert_branch(ctx.root, db, node)
+    if parent:
+        db.execute(
+            """INSERT OR IGNORE INTO branch_cards(branch_id,card_id)
+                    SELECT ?,card_id FROM branch_cards WHERE branch_id=?""",
+            (bid, parent),
+        )
+        db.execute(
+            """INSERT OR IGNORE INTO branch_cards(branch_id,card_id)
+                    SELECT ?,id FROM blackboard_cards WHERE source_branch_id=? AND tier='L2'""",
+            (bid, parent),
+        )
     db.executemany(
         "INSERT OR IGNORE INTO branch_cards VALUES(?,?)", [(bid, x) for x in proposal.depends_on]
     )
@@ -111,23 +127,15 @@ async def _initialize(ctx, budget):
     ctx.progress.check()
     ctx.progress.start("init")
     problem = ctx.manifest.problem
-    enabled = ctx.manifest.execution.enabled_tools
-    if "barriers" not in ctx.progress.step:
-        local = search_references(ctx.db, problem.title) if enabled.local_references else []
-        literature = (
-            await exa_search(problem.title, api_key_env=ctx.config.tools.exa_api_key_env)
-            if enabled.exa_search
-            else None
-        )
-        ctx.progress.step["barriers"] = {"local_references": local, "barrier_search": literature}
-        checkpoint(ctx.db, "inflight", ctx.progress.step)
+    # Preserve the exact input of a previously checkpointed initialization.
+    background = ctx.progress.step.get("barriers", {"literature_leads": brief(ctx.db)})
     with TemporaryDirectory() as tmp:
         init = await ctx.ask(
             "director",
             {
                 "step": "AXIOM_INIT",
                 "problem": problem.model_dump(),
-                **ctx.progress.step["barriers"],
+                **background,
             },
             AxiomInitOutput,
             Path(tmp),
@@ -216,7 +224,12 @@ async def _review(ctx, iteration, budget):
     with TemporaryDirectory() as tmp:
         result = await ctx.ask(
             "director",
-            {"step": "REVIEW", "problem": ctx.manifest.problem.model_dump(), **director_digest(db)},
+            {
+                "step": "REVIEW",
+                "problem": ctx.manifest.problem.model_dump(),
+                "literature_leads": brief(db),
+                **director_digest(db),
+            },
             DirectorOutput,
             Path(tmp),
         )
@@ -250,7 +263,7 @@ async def _review(ctx, iteration, budget):
                 (priority.priority_score, priority.niche_tag),
             )
         for proposal in result.branches:
-            _spawn(ctx, proposal)
+            _spawn(ctx, proposal, proposal.parent_id)
         checkpoint(db, "reviewed", iteration)
         db.execute("UPDATE run_state SET stagnation_counter=0")
         emit(db, "DIRECTOR_REVIEW", result.model_dump(mode="json"), actor_role="director")
@@ -268,7 +281,16 @@ def _finish(db, status, reason):
     emit(db, "RUN_" + status, {"reason": reason})
 
 
-async def _step(ctx, branch, budget):
+def _sync_active(db):
+    active = [
+        row[0] for row in db.execute("SELECT id FROM branches WHERE status='ACTIVE' ORDER BY id")
+    ]
+    db.execute(
+        "UPDATE run_state SET active_branch_ids_json=?,updated_at=?", (json.dumps(active), utcnow())
+    )
+
+
+def _claim(ctx, branch):
     db = ctx.db
     bid = branch["id"]
     role = "synthesizer" if branch["epistemic_move"] == "SYNTHESIS" else "explorer"
@@ -281,11 +303,15 @@ async def _step(ctx, branch, budget):
                   updated_at=? WHERE id=?""",
             (pin.backend, pin.model, utcnow(), bid),
         )
-        db.execute(
-            "UPDATE run_state SET active_branch_ids_json=?,updated_at=?",
-            (json.dumps([bid]), utcnow()),
-        )
+        _sync_active(db)
         emit(db, "STEP_STARTED", pin.model_dump(), bid, role)
+
+
+async def _step(ctx, branch, budget):
+    db = ctx.db
+    bid = branch["id"]
+    role = "synthesizer" if branch["epistemic_move"] == "SYNTHESIS" else "explorer"
+    ctx.progress.check()
     notes = _draft(ctx, branch)
     past = notes.read_text(encoding="utf8")
     parents = [
@@ -294,7 +320,8 @@ async def _step(ctx, branch, budget):
                 "SELECT id,title,hypothesis,summary FROM branches WHERE id=?", (pid,)
             ).fetchone()
         )
-        for pid in branch["merged_from"]
+        for pid in dict.fromkeys([branch["parent_id"], *branch["merged_from"]])
+        if pid
     ]
     data = {
         "step": "EXPLORE",
@@ -303,6 +330,7 @@ async def _step(ctx, branch, budget):
         "previous_notes": past[-10000:],
         "parents": parents,
         "cards": relevant_cards(db, branch),
+        "literature_leads": brief(db, branch, limit=3),
         "open_wants": [
             decode_row(r)
             for r in db.execute(
@@ -310,20 +338,29 @@ async def _step(ctx, branch, budget):
             )
         ],
     }
+    # Keep the original inputs across a pause even when another branch has
+    # meanwhile added verified cards, wants or references.
+    data = ctx.progress.step.setdefault("input", data)
+    ctx.progress.persist()
     # Writable L0 stays separate from immutable, content-addressed reproduction scripts.
     work = resolve_uri(ctx.root, branch["workspace_uri"] + "/draft")
     work.mkdir(exist_ok=True)
-    (work / "scripts").mkdir(exist_ok=True)
+    for name in ("scripts", "outputs"):
+        resolve_uri(ctx.root, branch["workspace_uri"] + "/draft/" + name).mkdir(exist_ok=True)
     output = await ctx.ask(role, data, ExplorerOutput, work, bid)
     summary = clean(output.summary_markdown, ctx.root, ctx.config)
     if not ctx.progress.step.get("notes_saved"):
         with transaction(db):
             stage_write(db, notes, (past + "\n\n" + summary).strip().encode())
             ctx.progress.step["notes_saved"] = True
-            checkpoint(db, "inflight", ctx.progress.step)
+            ctx.progress.persist()
     for item in output.candidate_cards:
         uri = item.repro_script_uri
-        if uri and uri.startswith(branch["workspace_uri"] + "/scripts/"):
+        if (
+            uri
+            and uri.startswith(branch["workspace_uri"] + "/scripts/")
+            and not ctx.progress.step.get("research")
+        ):
             source = resolve_uri(ctx.root, uri.replace("/scripts/", "/draft/scripts/", 1))
             if source.is_file():
                 from hashlib import sha256
@@ -342,7 +379,9 @@ async def _step(ctx, branch, budget):
     if output.outcome == "DEAD_END":
         prepared.extend(await _harvest(ctx, branch, "DEAD_END"))
     with transaction(db):
-        clear_step(db)
+        if budget.failed:
+            raise Drain("failed")
+        clear_step(db, bid)
         promoted = _commit_cards(ctx, prepared)
         for proposal in output.child_branches:
             _spawn(ctx, proposal, bid)
@@ -378,14 +417,142 @@ async def _step(ctx, branch, budget):
             ),
         )
         db.execute(
-            """UPDATE run_state SET iteration=iteration+1, updated_at=?, active_branch_ids_json='[]',
+            """UPDATE run_state SET iteration=iteration+1, updated_at=?,
                stagnation_counter=CASE WHEN ? THEN 0 ELSE stagnation_counter+1 END""",
             (utcnow(), bool(promoted)),
         )
+        _sync_active(db)
         budget.save()
         emit(
             db, "STEP_COMMITTED", {"status": status, "iteration": state(db)["iteration"]}, bid, role
         )
+
+
+async def _explore(ctx, budget):
+    """Refill a slot as soon as its branch finishes. All SQL commits stay on this loop."""
+    db = ctx.db
+    capacity = ctx.config.tools.max_parallel_workers
+    pending_limit = ctx.manifest.execution.max_iterations
+    tasks = {}
+
+    async def worker(child, branch):
+        try:
+            await _step(child, branch, budget)
+        except Drain as exc:
+            if not budget.failed and not budget.stop_reason:
+                budget.stop_reason = str(exc)
+            if not budget.failed:
+                with transaction(db):
+                    db.execute(
+                        "UPDATE branches SET status='PENDING',updated_at=? WHERE id=? AND status='ACTIVE'",
+                        (utcnow(), branch["id"]),
+                    )
+                    db.execute("UPDATE run_state SET status='PAUSING' WHERE status='RUNNING'")
+                    _sync_active(db)
+                    emit(db, "BRANCH_SAVED", {"reason": str(exc)}, branch["id"])
+        except Exception as exc:  # noqa: BLE001 - record the first failure before any other writer runs
+            if not budget.failed:
+                budget.failed = True
+                halt(child, exc, budget, branch["id"])
+                for task in tasks:
+                    if task is not asyncio.current_task() and not task.done():
+                        task.cancel()
+
+    try:
+        while True:
+            if budget.failed:
+                return
+            ctx.progress.check()
+            current = state(db)
+            n = current["iteration"]
+            pending = get_checkpoint(db, "inflight")
+            if not tasks and pending:
+                if pending["kind"] == "review":
+                    if await _review(ctx, n, budget):
+                        return
+                    continue
+                if pending["kind"] == "literature":
+                    await survey_if_due(ctx, budget)
+                    continue
+            _wake(ctx)
+            saved = [
+                row[0].split(":", 1)[1]
+                for row in db.execute(
+                    "SELECT key FROM checkpoints WHERE key GLOB 'inflight:*' ORDER BY key"
+                )
+                if row[0].split(":", 1)[1] not in tasks.values()
+            ]
+            if not tasks and not saved:
+                await survey_if_due(ctx, budget)
+                ctx.progress.check()
+            # Reserve explicit iteration limits. Reviews wait for the current
+            # writers, without stalling a fast lineage ahead of the boundary.
+            slots = capacity
+            if pending_limit is not None:
+                slots = min(slots, pending_limit - n)
+            reviewed = get_checkpoint(db, "reviewed")
+            due = (
+                n // 5 > (reviewed or 0) // 5 or current["stagnation_counter"] >= 4
+            ) and reviewed != n
+            if not tasks and not saved and (due or not select_branch(db)):
+                if get_checkpoint(db, "reviewed") != n:
+                    if await _review(ctx, n, budget):
+                        return
+                    continue
+                with transaction(db):
+                    budget.save()
+                    _finish(db, "PAUSED", "no_pending_branches")
+                return
+            if due and not saved:
+                slots = 0
+            if saved:
+                # Restore interrupted work before admitting any new branch.
+                slots = min(
+                    capacity,
+                    len(tasks) + len(saved),
+                    pending_limit - n if pending_limit is not None else capacity,
+                )
+            while len(tasks) < slots:
+                if saved:
+                    row = db.execute(
+                        "SELECT * FROM branches WHERE id=? AND status='PENDING'", (saved.pop(0),)
+                    ).fetchone()
+                    if not row:
+                        raise ValueError("Missing pending branch checkpoint")
+                    branch = decode_row(row)
+                else:
+                    branch = select_branch(db)
+                    if not branch:
+                        break
+                child = replace(ctx, progress=None)
+                child.progress = Progress(child, budget, branch["id"])
+                _claim(child, branch)
+                task = asyncio.create_task(worker(child, branch), name="research-" + branch["id"])
+                tasks[task] = branch["id"]
+                # Let the worker check its gate before filling another slot.
+                await asyncio.sleep(0)
+                if any(t.done() for t in tasks) or budget.failed or budget.stop_reason:
+                    break
+            if not tasks:
+                raise RuntimeError("Scheduler found no eligible work")
+            finished, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in finished:
+                del tasks[task]
+                if not task.cancelled():
+                    task.result()
+    except Drain as pause:
+        # Already dispatched work may finish, but no further calls are admitted.
+        budget.stop_reason = budget.stop_reason or str(pause)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if not budget.failed:
+            ctx.progress.pause(budget.stop_reason)
+    finally:
+        for task in tasks:
+            if not task.done() and not task.cancelling():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def budget_completed(db):
@@ -442,6 +609,9 @@ class Runner:
                 ctx.progress = Progress(ctx, budget)
                 with transaction(db):
                     verify_policy(ctx)
+                    migrate_branch(db)
+                    if not get_checkpoint(db, "inflight"):
+                        db.execute("DELETE FROM checkpoints WHERE key='next_action'")
                     checkpoint(db, "pause_reason", None)
                     db.execute(
                         "UPDATE branches SET status='PENDING',updated_at=? WHERE status IN ('ACTIVE','INTERRUPTED')",
@@ -456,38 +626,9 @@ class Runner:
                     )
                     emit(db, "RUN_RESUMED" if resume else "RUN_STARTED")
                 if not initialized:
+                    await survey_if_due(ctx, budget)
                     await _initialize(ctx, budget)
-                while True:
-                    current = state(db)
-                    n = current["iteration"]
-                    ctx.progress.check()
-                    pending = get_checkpoint(db, "inflight")
-                    if pending and pending["kind"] == "branch":
-                        row = db.execute(
-                            "SELECT * FROM branches WHERE id=? AND status='PENDING'",
-                            (pending["branch_id"],),
-                        ).fetchone()
-                        if not row:
-                            raise ValueError("Missing pending branch checkpoint")
-                        await _step(ctx, decode_row(row), budget)
-                        continue
-                    if pending and pending["kind"] == "review":
-                        if await _review(ctx, n, budget):
-                            break
-                        continue
-                    _wake(ctx)
-                    branch = select_branch(db)
-                    due = (n > 0 and n % 5 == 0) or current["stagnation_counter"] >= 4
-                    if (due or not branch) and get_checkpoint(db, "reviewed") != n:
-                        if await _review(ctx, n, budget):
-                            break
-                        continue
-                    if not branch:
-                        with transaction(db):
-                            budget.save()
-                            _finish(db, "PAUSED", "no_pending_branches")
-                        break
-                    await _step(ctx, branch, budget)
+                await _explore(ctx, budget)
             except Drain as pause:
                 ctx.progress.pause(str(pause))
             except Exception as exc:  # noqa: BLE001 - last boundary before a durable halt

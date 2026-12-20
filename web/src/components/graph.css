@@ -536,3 +536,90 @@
     padding: 15px;
   }
 }
+.tree-work {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.tree-work > .ar-flow {
+  flex: 1;
+}
+.tree-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  flex-wrap: wrap;
+  padding: 9px 22px;
+  color: #5b6680;
+  background: #fff;
+  border-bottom: 1px solid #e4e9f0;
+}
+.tree-summary > svg:not(:first-child) {
+  margin-left: 10px;
+}
+.tree-summary span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #5146bc;
+  margin-left: 9px;
+  background: #f2f1ff;
+  border-radius: 20px;
+  padding: 3px 10px;
+}
+.tree-summary select {
+  margin-left: auto;
+  max-width: min(275px, 100%);
+  border: 1px solid #dfe4f0;
+  border-radius: 7px;
+  padding: 5px 9px;
+  color: #444f68;
+}
+.tree-info {
+  padding: 8px 20px;
+  background: #f0efff;
+  color: #5859a6;
+  font-size: 12px;
+}
+.ar-node[data-status='TOPIC'] {
+  color: white;
+  background: linear-gradient(130deg, #4843bc, #665bea);
+  border-color: #5146d8;
+  box-shadow: 0 6px 20px #453bb42b;
+}
+.ar-node[data-status='TOPIC'] .ar-node-bottom,
+.ar-node[data-status='TOPIC'] .ar-node-top code {
+  color: #ebeaff;
+}
+.tree-work .ar-node-top small {
+  font-size: 11px;
+  color: #798397;
+  white-space: nowrap;
+}
+.tree-work .ar-node-top code {
+  flex: 1;
+}
+.concurrent-work {
+  display: flex;
+  flex-direction: column;
+  max-height: 110px;
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+.concurrent-work button {
+  flex: none;
+}
+@media (max-width: 680px) {
+  .tree-summary {
+    padding: 6px 10px;
+    gap: 5px;
+  }
+  .tree-summary select {
+    max-width: 138px;
+  }
+  .concurrent-work {
+    max-height: 74px;
+  }
+}
