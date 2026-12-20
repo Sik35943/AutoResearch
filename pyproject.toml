@@ -33,7 +33,7 @@ packages = ["core/autoresearch"]
 path = "hatch_build.py"
 
 [tool.hatch.build.targets.sdist]
-include = ["core/autoresearch", "tests", "README.md", "SPEC.md", "uv.lock", "hatch_build.py", "web/src", "web/public", "web/*.json", "web/*.ts", "web/index.html", "web/pnpm-lock.yaml", "docker"]
+include = ["core/autoresearch", "tests", "README.md", "README.en.md", "docs", "SPEC.md", "uv.lock", "hatch_build.py", "web/src", "web/public", "web/*.json", "web/*.ts", "web/index.html", "web/pnpm-lock.yaml", "docker"]
 artifacts = ["/web/dist/**"]
 
 [tool.pytest.ini_options]
