@@ -87,7 +87,7 @@ async def _read_catalog(proc, *, quota=False):
 
     await send(
         "initialize",
-        {"clientInfo": {"name": "autoresearch", "title": "AutoResearch", "version": "0.2.0"}},
+        {"clientInfo": {"name": "autoresearch", "title": "AutoResearch", "version": "0.3.0"}},
         1,
     )
     await response(1)
