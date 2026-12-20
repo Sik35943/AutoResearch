@@ -2,12 +2,12 @@ import sqlite3
 from contextlib import closing
 
 import pytest
-from autoresearch.storage.blackboard_fs import save_card, search_cards, sync_board
 from pydantic import ValidationError
 
 from autoresearch.models.blackboard import BlackboardCard
 from autoresearch.models.manifest import ModelPolicy
 from autoresearch.storage import db
+from autoresearch.storage.blackboard_fs import save_card, search_cards, sync_board
 from autoresearch.storage.capsule import open_capsule, resolve_uri
 
 
