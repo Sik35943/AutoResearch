@@ -1,0 +1,109 @@
+name: Desktop release
+
+"on":
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            bundles: msi,nsis
+          - os: macos-latest
+            bundles: dmg
+          - os: ubuntu-latest
+            bundles: appimage
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.19.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.20.0
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: 0.9.4
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install WebKit and AppImage dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev libssl-dev patchelf libfuse2t64
+      - run: pnpm install --frozen-lockfile
+        working-directory: web
+      - run: pnpm build
+        working-directory: web
+      - run: uv sync --frozen --no-dev
+      - run: uv pip install "pyinstaller>=6.14,<7"
+      - name: Freeze and smoke-test the native backend
+        run: uv run --no-sync python scripts/build_sidecar.py
+      - name: Build Python wheel and sdist
+        if: runner.os == 'Linux'
+        run: uv build
+      - name: Bundle Tauri v2 installers
+        working-directory: desktop
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: pnpm dlx "@tauri-apps/cli@2" build --ci --bundles "${{ matrix.bundles }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            desktop/src-tauri/target/release/bundle/msi/*.msi
+            desktop/src-tauri/target/release/bundle/nsis/*.exe
+            desktop/src-tauri/target/release/bundle/dmg/*.dmg
+            desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+            dist/*.whl
+            dist/*.tar.gz
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installers-*
+          path: installers
+          merge-multiple: true
+      - name: Publish desktop installers and Python wheel together
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob globstar
+          files=()
+          for extension in msi exe dmg AppImage whl tar.gz; do
+            matches=(installers/**/*."$extension")
+            if (( ${#matches[@]} == 0 )); then
+              echo "Missing release artifact format .$extension" >&2
+              find installers -maxdepth 4 -type f >&2 || true
+              exit 1
+            fi
+            files+=("${matches[@]}")
+          done
+          gh release create "$TAG" --verify-tag --generate-notes "${files[@]}"

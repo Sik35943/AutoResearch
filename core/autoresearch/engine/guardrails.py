@@ -1,0 +1,103 @@
+"""Durable pin, watchdog and halt records. No model selection happens on failure."""
+
+import json
+import os
+import re
+from time import monotonic
+
+from ..backends.base import BackendError, BackendErrorKind
+from ..storage.capsule import portable_text
+from ..storage.db import emit, transaction, utcnow
+
+
+def get_checkpoint(db, key, default=None):
+    row = db.execute("SELECT value FROM checkpoints WHERE key=?", (key,)).fetchone()
+    return json.loads(row[0]) if row else default
+
+
+def checkpoint(db, key, value):
+    db.execute("INSERT OR REPLACE INTO checkpoints VALUES(?,?)", (key, json.dumps(value)))
+
+
+def verify_policy(ctx):
+    policy = ctx.manifest.model_policy
+    saved = get_checkpoint(ctx.db, "policy")
+    current = policy.model_dump(mode="json")
+    if saved is not None and saved != current:
+        pin = saved["default"]
+        raise BackendError(
+            BackendErrorKind.MODEL_UNAVAILABLE,
+            "Model policy changed. Restore the checkpoint pins before resuming.",
+            pin["backend"],
+            pin["model"],
+        )
+    checkpoint(ctx.db, "policy", current)
+
+
+def clean(text, root, config):
+    for key in (
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "AGY_API_KEY",
+        config.tools.exa_api_key_env,
+        config.backends.http_api.api_key_env,
+    ):
+        if secret := os.getenv(key):
+            text = text.replace(secret, "[redacted]")
+    return portable_text(re.sub(r"(?i)bearer\s+[^\s'\"]+", "Bearer [redacted]", text), root)
+
+
+class Budget:
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.elapsed = get_checkpoint(ctx.db, "elapsed", 0.0)
+        self.start = monotonic()
+
+    def save(self):
+        checkpoint(self.ctx.db, "elapsed", self.used())
+
+    def used(self):
+        return self.elapsed + monotonic() - self.start
+
+    def exhausted(self, iteration):
+        limits = self.ctx.manifest.execution
+        return iteration >= limits.max_iterations or self.used() >= limits.max_wall_hours * 3600
+
+
+def halt(ctx, exc, budget=None):
+    db = ctx.db
+    spec = ctx.manifest.model_policy.for_role(ctx.role)
+    if not isinstance(exc, BackendError):
+        kind = (
+            BackendErrorKind.TIMEOUT
+            if isinstance(exc, TimeoutError)
+            else BackendErrorKind.SUBPROCESS_FAILED
+        )
+        exc = BackendError(kind, str(exc) or type(exc).__name__, spec.backend, spec.model)
+    message = clean(str(exc), ctx.root, ctx.config)
+    payload = {
+        "kind": exc.kind.value,
+        "message": message,
+        "backend": exc.backend,
+        "model": exc.model,
+        "reasoning_effort": spec.reasoning_effort,
+        "exit_code": exc.exit_code,
+        "stderr": clean(exc.stderr, ctx.root, ctx.config)[-4096:],
+    }
+    with transaction(db):
+        if budget:
+            budget.save()
+        active = db.execute("SELECT id FROM branches WHERE status='ACTIVE'").fetchone()
+        db.execute(
+            "UPDATE branches SET status='INTERRUPTED', updated_at=? WHERE status='ACTIVE'",
+            (utcnow(),),
+        )
+        db.execute(
+            """UPDATE run_state SET status='PAUSED_ON_ERROR', updated_at=?,
+          last_error_code=?,last_error_message=?,last_error_backend=?,last_error_model=?,
+          active_branch_ids_json='[]'""",
+            (utcnow(), exc.kind.value, message, exc.backend, exc.model),
+        )
+        emit(db, "RUN_HALTED_ON_ERROR", payload, active[0] if active else None, ctx.role)
