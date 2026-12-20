@@ -84,9 +84,15 @@ def test_end_to_end(tmp_path, monkeypatch):
             for _ in range(40):
                 event = ws.receive_json()
                 events.append(event["event_type"])
-                if event["event_type"] in ("RUN_COMPLETED", "RUN_HALTED_ON_ERROR", "TASK_FAILED"):
+                if event["event_type"] in (
+                    "RUN_PAUSED",
+                    "RUN_COMPLETED",
+                    "RUN_HALTED_ON_ERROR",
+                    "TASK_FAILED",
+                ):
                     break
-            assert "CARD_PROMOTED" in events and "RUN_COMPLETED" in events, event
+            assert "CARD_PROMOTED" in events and "RUN_PAUSED" in events, event
+            assert event["payload"]["reason"] == "iterations"
         assert client.get(a + "/blackboard").json()["cards"][0]["tier"] == "L2"
         assert client.get(b + "/blackboard").json() == {
             "cards": [],

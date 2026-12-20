@@ -472,6 +472,51 @@ summary:focus-visible {
   outline: 3px solid #edebff;
   border-color: #887de6;
 }
+.model-preferences {
+  display: grid;
+  min-width: 0;
+  gap: 14px;
+}
+.ar-drain {
+  padding: 11px 24px;
+  color: #5146bc;
+  background: #f2f1ff;
+  font-size: 13px;
+}
+.budget-fields {
+  display: grid;
+  gap: 8px;
+  line-height: 1.6;
+}
+.quota-results {
+  padding: 9px 12px;
+  background: #f5f6fb;
+  color: #526079;
+  font-size: 12px;
+  border-radius: 8px;
+}
+.quota-results > div {
+  display: flex;
+  justify-content: space-between;
+  padding: 3px 0;
+}
+.budget-fields .ar-btn {
+  align-self: end;
+}
+.budget-fields label {
+  min-width: 0;
+}
+.model-save {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.model-save .ar-btn {
+  min-height: 30px;
+  font-size: 12px;
+}
 .pin-fields {
   display: grid;
   grid-template-columns: 125px minmax(0, 1fr) 118px;

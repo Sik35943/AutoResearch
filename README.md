@@ -21,12 +21,23 @@ uv run autoresearch serve
 ### 第一项研究
 
 1. 点“系统设置”，确认所选后端可用，并检查工作目录与沙箱。工具检测仅检查本机安装和配置，不验证账户额度、模型权限或远程服务连通性。
-2. 点“新建课题”，输入问题、验收标准、明确的模型 ID、推理强度、迭代次数与时间上限。选择 Codex CLI 时，工作台通过本机 Codex 的 [model/list](https://developers.openai.com/codex/app-server/#list-models-modellist) 获取可见的模型 ID，显示该模型与项目规范共同支持的推理强度。可刷新列表或手动输入精确 ID。查询不会发送课题内容，也不测试配额。可为六个角色设置独立的模型组合。网页默认不启用 Exa，勾选后可能将课题标题和检索词发给 Exa。
+2. 点“新建课题”，输入问题、验收标准、明确的模型 ID、推理强度和订阅额度预留比例。选择 Codex CLI 时，工作台通过本机 Codex 的 [model/list](https://developers.openai.com/codex/app-server/#list-models-modellist) 获取可见的模型 ID，显示该模型与项目规范共同支持的推理强度。可刷新列表或手动输入精确 ID。查询不会发送课题内容，也不测试配额。可为六个角色设置独立的模型组合。网页默认不启用 Exa，勾选后可能将课题标题和检索词发给 Exa。
 3. 在“参考文献”中导入有权使用的 PDF、TeX、Markdown 或 TXT。索引使用每段约 1200 字符、重叠 160 字符的 FTS5 分块。扫描版 PDF 需先自行 OCR。直接放入 references 的文件会在下次扫描时更新。
-4. 点“开始研究”。在探索树中点分支查看推导、脚本、图表和日志，在共享黑板查看不同层级和依赖图。底部事件流可展开。暂停请求会等当前原子步骤完成。预算用尽也会结束运行，请结合结束原因判断是否完成研究目标。
+4. 点“开始研究”。在探索树中点分支查看推导、脚本、图表和日志，在共享黑板查看不同层级和依赖图。底部事件流可展开。需要离开时点“收尾并暂停”，等到显示“已暂停”后再关闭服务。
 5. 空闲时点“生成 LaTeX 论文”。写作子代理获得已验证结论、反例、对应图表和文献目录。检测到编译器时反馈诊断并尝试修复。无编译器或无法修复时仍保留源文件，在“研究产物”中查看或下载。
 
+## 暂停、续跑与额度
+
+工作台新建课题无需设置并行数、迭代数或总时长。已提交步数用于记录进度。同一项目当前按顺序调度分支。指导模型判断目标已完成时结束，没有可运行分支时等待。旧项目和显式 CLI 上限仍受尊重，打开“额度设置”并保存可移除旧上限。
+
+- **手动收尾**。点“收尾并暂停”后，等待在途调用返回，停止派发新任务。已完成且通过格式校验的答复保存在私有检查点。恢复时优先处理原分支，复用仍匹配的完整结果，并按需复跑验证脚本。显示“已暂停”后再关机。
+- **额度保护**。工作台和 CLI 新建课题默认预留 10%，填 0 可关闭。每次模型调用前仅检查所选订阅后端。Codex 读取常规额度窗口，Antigravity 通过本机 `agy usage --json` 区分 Gemini 和第三方模型池。取对应组的最小剩余百分比。低于或等于预留线、读不到额度时暂停，恢复时重新检测。工作台的“查看剩余额度”可按需查询各组。API 密钥模式不检查订阅额度。
+
+预留线不能预测下一次请求的消耗。真正的限流、鉴权失败等仍会触发错误停机。单次请求超时（默认 900 秒）、外部强杀或断电可能造成未返回的内容丢失。恢复只使用已保存的完整结果。
+
 ## 模型与机器配置
+
+新建课题时默认勾选“创建后记住模型和角色设置”。创建成功后，下次会自动填入后端、模型、推理强度和各角色的覆盖设置。也可以直接点击“立即设为默认”，无需填写课题或启动研究。临时调整时取消勾选即可保留原有默认值。偏好单独存放在本机配置目录的 `model-defaults.json`，不包含研究内容、预算或密钥。已创建课题继续使用各自的锁定配置。
 
 偏好设置保存在 `~/.autoresearch/machine.yaml`。可用 `AUTORESEARCH_HOME` 指向其他配置目录。默认工作目录为 `~/ResearchVaults`。配置文件保存引用的环境变量名、最近项目位置与运行工具参数。请在启动服务前由系统设置密钥，避免把密钥、用户目录或秘密材料写进课题、提示词和脚本。
 
@@ -48,7 +59,7 @@ Codex CLI 支持在原有四档之外显式选择 `max`、`ultra` 和 `persisten
 将示例里的模型名替换为账户可用的精确 ID。命令行新建时如需关闭 Exa，传入 `--no-exa`。
 
 ```sh
-uv run autoresearch new bounds --workspace ./vault --statement "研究一类有限序列的紧界" --criterion "给出可独立复验的界与取等条件" --backend codex_cli --model EXACT_MODEL_ID --reasoning-effort medium --max-iterations 20 --max-wall-hours 2 --no-exa
+uv run autoresearch new bounds --workspace ./vault --statement "研究一类有限序列的紧界" --criterion "给出可独立复验的界与取等条件" --backend codex_cli --model EXACT_MODEL_ID --reasoning-effort medium --reserve-percent 10 --no-exa
 uv run autoresearch run ./vault/bounds.arproj
 uv run autoresearch pause ./vault/bounds.arproj
 uv run autoresearch resume ./vault/bounds.arproj

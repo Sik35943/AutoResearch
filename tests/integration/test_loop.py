@@ -195,13 +195,16 @@ async def test_failfast_batch_and_resume_exact_pin(project):
     assert report["status"] == "PAUSED_ON_ERROR" and len(backend.calls) == 4
     original.execution.max_iterations = 2
     path.write_bytes(manifest_bytes(original))
-    retry = MockBackend([SUBMIT, YES])
+    retry = MockBackend([YES])
     report = await runner(project, retry).resume()
-    assert report["iteration"] == 2 and report["status"] == "COMPLETED", report[
-        "last_error_message"
-    ]
-    assert [spec.model for spec, req in retry.calls] == ["pinned-1", "red-team"]
-    assert json.loads(retry.calls[0][1].prompt)["branch"]["id"] == "B-002"
+    assert report["iteration"] == 2 and report["status"] == "PAUSED", report["last_error_message"]
+    assert [spec.model for spec, req in retry.calls] == ["red-team"]
+    assert json.loads(retry.calls[0][1].prompt)["candidate"]["title"] == LEMMA["title"]
+    with closing(connect(project)) as db:
+        assert [
+            tuple(r)
+            for r in db.execute("SELECT source_branch_id,tier FROM blackboard_cards ORDER BY rowid")
+        ] == [("B-002", "L1"), ("B-002", "L2")]
     assert (project / "blackboard/L2/L2-001.md").exists()
 
 

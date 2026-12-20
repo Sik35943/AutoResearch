@@ -41,6 +41,35 @@ def _success(response):
     return response.json()
 
 
+def test_machine_model_defaults_are_isolated(client, topic, tmp_path, monkeypatch):
+    path = "/api/system/model-defaults"
+    assert _success(client.get(path)) is None
+    director = {"backend": "agy_cli", "model": "gemini-4-neon", "reasoning_effort": "xhigh"}
+    policy = {
+        **topic["model_policy"],
+        "role_overrides": {"director": director, "manuscript": director},
+    }
+    saved = _success(client.put(path, json=policy))
+    assert saved["role_overrides"]["critic"] is None
+    first = _success(client.post(PROJECTS, json={**topic, "model_policy": saved}))
+    _success(client.put(CONFIG, json=_success(client.get(CONFIG))))
+    assert _success(client.get(path)) == saved
+    with TestClient(client.app) as restarted:
+        assert restarted.get(path).json() == saved
+    for invalid in ({"strict_pin": False}, {"problem": topic["problem"]}, {"api_key": "invalid"}):
+        assert client.put(path, json={**policy, **invalid}).status_code == 422
+    assert _success(client.get(path)) == saved
+    _success(client.put(path, json=topic["model_policy"]))
+    assert _success(client.get(path))["role_overrides"]["director"] is None
+    assert (
+        load_manifest(Path(first["path"])).model_policy.for_role("director").model
+        == "gemini-4-neon"
+    )
+    assert not (Path(first["path"]) / "model-defaults.json").exists()
+    _machine(monkeypatch, tmp_path / "second")
+    assert _success(client.get(path)) is None
+
+
 def test_create_reopen_and_reject_duplicate_id(client, topic, tmp_path, manifest):
     assert _success(client.get(PROJECTS)) == []
     project = _success(client.post(PROJECTS, json=topic))

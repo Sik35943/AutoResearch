@@ -3,11 +3,13 @@ from contextlib import closing
 
 from fastapi import APIRouter, HTTPException, Request
 from filelock import FileLock
+from pydantic import Field, PositiveFloat, PositiveInt
 
-from ..engine.guardrails import clean
-from ..engine.runner import Runner, request_pause
-from ..storage.capsule import resolve_uri
-from ..storage.db import connect, emit, state
+from ..engine.guardrails import clean, get_checkpoint
+from ..engine.runner import Runner, budget_completed, request_pause
+from ..models.common import Record
+from ..storage.capsule import load_manifest, manifest_bytes, resolve_uri
+from ..storage.db import connect, emit, stage_write, state, transaction
 from .routes_projects import resolve_project
 
 router = APIRouter(prefix="/api/projects")
@@ -20,7 +22,7 @@ async def _start(project_id, request, kind, resume=False):
         raise HTTPException(409, "A task is already running")
     with FileLock(resolve_uri(root, "capsule://.lock"), timeout=0), closing(connect(root)) as db:
         status = state(db)["status"]
-        if kind == "run" and status == "COMPLETED":
+        if kind == "run" and status == "COMPLETED" and not (resume and budget_completed(db)):
             raise HTTPException(409, "Run is complete")
         if status == "PAUSED_ON_ERROR" and kind != "run":
             raise HTTPException(409, "Resume from checkpoint first")
@@ -44,6 +46,37 @@ async def _start(project_id, request, kind, resume=False):
     jobs[project_id] = (root, task, kind)
     await asyncio.sleep(0)
     return {"accepted": True, "task": kind}
+
+
+class Limits(Record):
+    max_iterations: PositiveInt | None
+    max_wall_hours: PositiveFloat | None
+    codex_reserve_percent: int = Field(ge=0, le=99)
+    agy_reserve_percent: int = Field(default=0, ge=0, le=99)
+    branch_timeout_seconds: PositiveInt
+
+
+@router.put("/{project_id}/budget")
+def change_budget(project_id: str, limits: Limits):
+    root = resolve_project(project_id)
+    with (
+        FileLock(resolve_uri(root, "capsule://.lock"), timeout=0),
+        closing(connect(root)) as db,
+        transaction(db),
+    ):
+        if (
+            limits.max_iterations is not None and limits.max_iterations <= state(db)["iteration"]
+        ) or (
+            limits.max_wall_hours is not None
+            and limits.max_wall_hours * 3600 <= get_checkpoint(db, "elapsed", 0)
+        ):
+            raise HTTPException(422, "新上限必须大于已用迭代次数和累计运行时间。")
+        manifest = load_manifest(root)
+        for key, value in limits.model_dump(exclude_unset=True).items():
+            setattr(manifest.execution, key, value)
+        stage_write(db, root / "manifest.yaml", manifest_bytes(manifest))
+        emit(db, "BUDGET_UPDATED", limits.model_dump())
+    return limits
 
 
 @router.post("/{project_id}/run", status_code=202)

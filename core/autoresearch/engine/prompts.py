@@ -14,6 +14,7 @@ from ..models.manifest import Manifest
 from ..storage.db import emit
 from ..tools.registry import ToolCall, allowed_tools, use_tool
 from .guardrails import clean
+from .progress import Progress
 
 PROMPTS = {
     "director": """Reason from first principles and the stated criteria. For AXIOM_INIT distinguish axioms,
@@ -80,6 +81,7 @@ class Context:
     config: MachineConfig
     backend: AgentBackend | None = None
     role: str = "director"
+    progress: Progress | None = None
 
     async def ask(
         self,
@@ -104,7 +106,11 @@ For your final answer set tool_call to null, supply required fields, use empty l
 Available tools: """
             + ", ".join(tools)
         )
-        history = []
+        progress = self.progress
+        record = progress.call(role, branch_id, schema, data) if progress else {"history": []}
+        if "answer" in record:
+            return schema.model_validate(record["answer"])
+        history = record["history"]
 
         async def stream(event):
             item = event.get("item") or {}
@@ -121,7 +127,7 @@ Available tools: """
                 role,
             )
 
-        for _ in range(12):
+        for _ in range(len(history), 12):
             req = AgentInvocation(
                 role=role,
                 system_prompt=prompt,
@@ -133,16 +139,31 @@ Available tools: """
                 else "read-only",
                 output_schema=request_schema(schema, tools),
             )
-            result = await invoke_pinned(
-                self.manifest.model_policy, req, self.config, self.backend, stream
-            )
-            value = dict(result.structured_json or {})
+            if "tool" in record:
+                value = {"tool_call": record["tool"]}
+            else:
+                if progress:
+                    await progress.admit(role, branch_id, spec)
+                elif role == "manuscript":
+                    await Progress(self, None).admit(role, branch_id, spec)
+                result = await invoke_pinned(
+                    self.manifest.model_policy, req, self.config, self.backend, stream
+                )
+                value = dict(result.structured_json or {})
             try:
                 _validate_portability(value, self.root, self.config)
                 call = value.pop("tool_call", None)
                 if call is None:
-                    return schema.model_validate(value)
+                    answer = schema.model_validate(value)
+                    if progress:
+                        record["answer"] = answer.model_dump(mode="json")
+                        progress.save(role, branch_id, record)
+                    return answer
                 tool = ToolCall.model_validate(call)
+                if progress:
+                    record["tool"] = call
+                    progress.save(role, branch_id, record)
+                    progress.check(tool.name, branch_id)
                 result = await use_tool(
                     tool,
                     root=self.root,
@@ -155,6 +176,9 @@ Available tools: """
                 history.append(
                     {"call": call, "result": json.dumps(result, ensure_ascii=False)[:24000]}
                 )
+                if progress:
+                    record.pop("tool")
+                    progress.save(role, branch_id, record)
                 emit(self.db, "TOOL_USED", {"name": tool.name}, branch_id, role)
             except (ValueError, ValidationError) as exc:
                 raise BackendError(

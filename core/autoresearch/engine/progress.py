@@ -1,0 +1,130 @@
+"""Private, short-lived step checkpoints. No partial answer is a Blackboard asset."""
+
+import hashlib
+import json
+
+from ..backends.agy_cli import AgyCLI
+from ..backends.agy_quota import agy_remaining
+from ..backends.codex_cli import CodexCLI
+from ..backends.codex_models import remaining_quota
+from ..storage.db import emit, state, transaction, utcnow
+from .guardrails import checkpoint, get_checkpoint
+
+
+class Drain(Exception):
+    """The next dispatch was declined. All previous calls have returned."""
+
+
+def clear_step(db):
+    db.execute("DELETE FROM checkpoints WHERE key IN ('inflight','next_action')")
+
+
+class Progress:
+    def __init__(self, ctx, budget):
+        self.ctx = ctx
+        self.db = ctx.db
+        self.budget = budget
+        self.step = get_checkpoint(self.db, "inflight")
+        self.index = 0
+
+    def start(self, kind, branch_id=None):
+        self.index = 0
+        self.step = get_checkpoint(self.db, "inflight")
+        if self.step and (self.step["kind"], self.step["branch_id"]) == (kind, branch_id):
+            return
+        self.step = {"kind": kind, "branch_id": branch_id, "calls": []}
+        checkpoint(self.db, "inflight", self.step)
+
+    def check(self, action=None, branch_id=None):
+        # A separately requested paper shares the quota gate, never the
+        # research step's counters or private continuation.
+        if self.budget is None:
+            return
+        if action:
+            checkpoint(self.db, "next_action", {"role": action, "branch_id": branch_id})
+        current = state(self.db)
+        if current["status"] == "PAUSING":
+            raise Drain("requested")
+        if reason := self.budget.limit(current["iteration"]):
+            raise Drain(reason)
+
+    async def admit(self, role, branch_id, spec):
+        self.check(role, branch_id)
+        execution = self.ctx.manifest.execution
+        threshold = {
+            "codex_cli": execution.codex_reserve_percent,
+            "agy_cli": execution.agy_reserve_percent,
+        }.get(spec.backend, 0)
+        cfg = getattr(self.ctx.config.backends, spec.backend)
+        if threshold and cfg.auth_mode == "subscription":
+            if spec.backend == "agy_cli":
+                remaining = await agy_remaining(AgyCLI(**cfg.model_dump()), spec.model)
+            else:
+                remaining = await remaining_quota(CodexCLI(**cfg.model_dump()))
+            self.check()
+            with transaction(self.db):
+                checkpoint(self.db, "quota_remaining", remaining)
+                checkpoint(self.db, "quota_backend", spec.backend)
+                emit(
+                    self.db,
+                    "QUOTA_CHECKED",
+                    {
+                        "backend": spec.backend,
+                        "model": spec.model,
+                        "remaining": remaining,
+                        "reserve": threshold,
+                    },
+                    branch_id,
+                    role,
+                )
+            if remaining is None:
+                raise Drain("quota_unknown")
+            if remaining <= threshold:
+                raise Drain("quota_reserve")
+        # Serialize admission against pause requests from another process.
+        with transaction(self.db):
+            self.check()
+            emit(self.db, "AGENT_STARTED", {}, branch_id, role)
+
+    def call(self, role, branch_id, schema, data):
+        # Workspaces, generated timestamps and prior draft appends can differ
+        # after reopening. Critic input includes the complete fresh evidence.
+        if role in ("explorer", "synthesizer"):
+            data = {**data, "branch": branch_id, "previous_notes": None}
+        raw = json.dumps(
+            [role, branch_id, schema.__name__, data], sort_keys=True, ensure_ascii=False
+        )
+        signature = hashlib.sha256(raw.encode()).hexdigest()
+        calls = self.step["calls"]
+        i = self.index
+        self.index += 1
+        if i < len(calls) and calls[i]["signature"] == signature:
+            return calls[i]
+        del calls[i:]
+        record = {"signature": signature, "history": []}
+        calls.append(record)
+        return record
+
+    def save(self, role, branch_id, record):
+        with transaction(self.db):
+            checkpoint(self.db, "inflight", self.step)
+            self.budget.save()
+            emit(self.db, "AGENT_CHECKPOINT", {"complete": "answer" in record}, branch_id, role)
+
+    def pause(self, reason):
+        with transaction(self.db):
+            self.budget.save()
+            self.db.execute(
+                "UPDATE branches SET status='PENDING',updated_at=? WHERE status='ACTIVE'",
+                (utcnow(),),
+            )
+            self.db.execute(
+                "UPDATE run_state SET status='PAUSED',updated_at=?,active_branch_ids_json='[]'",
+                (utcnow(),),
+            )
+            checkpoint(self.db, "pause_reason", reason)
+            emit(
+                self.db,
+                "RUN_PAUSED",
+                {"reason": reason, "next": get_checkpoint(self.db, "next_action")},
+            )

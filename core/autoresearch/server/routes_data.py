@@ -13,8 +13,9 @@ from fastapi.responses import FileResponse
 from filelock import FileLock, Timeout
 
 from ..engine.guardrails import get_checkpoint
+from ..engine.runner import budget_completed
 from ..models.tree import BranchNode
-from ..storage.capsule import resolve_uri, to_uri
+from ..storage.capsule import load_manifest, resolve_uri, to_uri
 from ..storage.db import connect, decode_row, state
 from .routes_projects import resolve_project
 
@@ -40,7 +41,7 @@ def _elapsed(db, run: dict) -> float:
         # the last saved budget or resume, not the most recent state mutation.
         row = db.execute(
             """SELECT timestamp FROM events WHERE event_type IN
-               ('RUN_STARTED','RUN_RESUMED','STEP_COMMITTED','AXIOM_INIT')
+               ('RUN_STARTED','RUN_RESUMED','STEP_COMMITTED','AXIOM_INIT','AGENT_CHECKPOINT')
                ORDER BY seq DESC LIMIT 1"""
         ).fetchone()
         stamp = datetime.fromisoformat(row[0] if row else run["updated_at"])
@@ -54,6 +55,24 @@ def tree(project_id: str):
     with closing(connect(root)) as db:
         db.execute("BEGIN")
         run = state(db)
+        run["pause_reason"] = get_checkpoint(db, "pause_reason")
+        if run["status"] == "COMPLETED" and budget_completed(db):
+            run["status"] = "PAUSED"
+            run["pause_reason"] = "budget"
+        run["next_action"] = get_checkpoint(db, "next_action")
+        if get_checkpoint(db, "manuscript_pending"):
+            run["next_action"] = {"role": "manuscript", "branch_id": None}
+        run["quota_remaining"] = get_checkpoint(db, "quota_remaining")
+        run["quota_backend"] = get_checkpoint(db, "quota_backend")
+        run["limits"] = load_manifest(root).execution.model_dump(
+            include={
+                "max_iterations",
+                "max_wall_hours",
+                "codex_reserve_percent",
+                "agy_reserve_percent",
+                "branch_timeout_seconds",
+            }
+        )
         # A copied or abruptly stopped runner may have left an active marker.
         # Expose recovery to the UI without modifying the durable checkpoint.
         if run["status"] in {"INITIALIZING", "RUNNING", "PAUSING"}:

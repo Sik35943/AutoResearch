@@ -2,6 +2,28 @@ import { useEffect, useState } from 'react'
 import { Clock3, FileText, LockKeyhole, Pause, Play, RotateCcw, TriangleAlert } from 'lucide-react'
 import type { Project, RunState } from '../types'
 import { labels } from './ProjectLauncher'
+import BudgetFields, { readLimits } from './BudgetFields'
+import { api } from '../api'
+
+const reasons: Record<string, string> = {
+  requested: '已按请求保存并暂停',
+  iterations: '已达到迭代上限',
+  time: '已达到累计时长上限',
+  budget: '已达到原运行预算',
+  quota_reserve: '剩余额度已到预留线',
+  quota_unknown: '无法读取订阅额度，请检查登录或调整预留设置',
+  no_pending_branches: '当前没有待执行分支',
+}
+const actions: Record<string, string> = {
+  manuscript: '论文写作',
+  critic: '独立评审',
+  explorer: '探索',
+  harvester: '成果回收',
+  director: '研究指导',
+  synthesizer: '综合',
+  python_sandbox: 'Python 验证',
+  local_references: '文献检索',
+}
 
 export function activeRun(s: RunState) {
   return ['RUNNING', 'INITIALIZING', 'PAUSING'].includes(s.status)
@@ -18,6 +40,36 @@ export default function TopControlBar({
   execute: (a: string) => void
 }) {
   const [seconds, setSeconds] = useState(0)
+  const [editing, setEditing] = useState(false)
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const limits = run.limits ?? p.execution
+  const spent =
+    (limits.max_iterations !== null && run.iteration >= limits.max_iterations) ||
+    (limits.max_wall_hours !== null && (run.elapsed_seconds ?? 0) >= limits.max_wall_hours * 3600)
+  const next = run.next_action
+  const step = next
+    ? [next.branch_id, actions[next.role] ?? next.role].filter(Boolean).join(' · ')
+    : ''
+  const edit = () => {
+    setEditing(true)
+    setError('')
+  }
+  async function change(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    setSaving(true)
+    try {
+      await api('/api/projects/' + p.project_id + '/budget', {
+        method: 'PUT',
+        body: JSON.stringify(readLimits(new FormData(e.currentTarget), limits)),
+      })
+      setEditing(false)
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setSaving(false)
+    }
+  }
   const active = activeRun(run),
     pin = p.model_policy.default
   const stopped = run.status === 'PAUSED_ON_ERROR',
@@ -54,23 +106,31 @@ export default function TopControlBar({
               </p>
             ))}
             <hr />
-            <p>时间预算 {p.execution.max_wall_hours} 小时</p>
+            <p>
+              Codex 预留 {limits.codex_reserve_percent}% · Antigravity 预留{' '}
+              {limits.agy_reserve_percent ?? 0}%
+            </p>
           </div>
         </details>
         <span className="ar-status">
           <i className={'dot ' + run.status} />
           {labels[run.status]}
         </span>
-        <span className="timer">
-          迭代 {run.iteration} / {p.execution.max_iterations}
+        <span className="timer" title="成功提交一次分支步骤计为一次迭代">
+          已提交 {run.iteration} 步
         </span>
         <span className="timer">
           <Clock3 size={14} /> {time}
         </span>
         <div className="spacer" />
+        {!active && !spent && run.status !== 'COMPLETED' && (
+          <button className="ar-btn" disabled={busy} onClick={edit}>
+            额度设置
+          </button>
+        )}
         <button
           className="ar-btn"
-          disabled={active || busy || stopped}
+          disabled={active || busy || stopped || next?.role === 'manuscript'}
           onClick={() => execute('manuscript')}
         >
           <FileText size={15} />
@@ -79,34 +139,91 @@ export default function TopControlBar({
         {active ? (
           <button
             className="ar-btn"
-            title="当前原子步骤完成后暂停"
+            title="等待当前调用返回，保存进度，不再派发新任务"
             disabled={busy || run.status === 'PAUSING'}
             onClick={() => execute('pause')}
           >
             <Pause size={15} />
-            暂停
+            {run.status === 'PAUSING' ? '等待落盘' : '收尾并暂停'}
           </button>
         ) : (
           <button
             className="ar-btn accent"
             disabled={busy || run.status === 'COMPLETED'}
-            onClick={() => execute(resume ? 'resume' : 'run')}
+            onClick={() => (spent ? edit() : execute(resume ? 'resume' : 'run'))}
           >
             <Play size={15} />
-            {resume ? '继续运行' : run.status === 'COMPLETED' ? '已结束' : '开始研究'}
+            {run.status === 'COMPLETED'
+              ? '已结束'
+              : spent
+                ? '移除旧上限'
+                : resume
+                  ? '从检查点继续'
+                  : '开始研究'}
           </button>
         )}
       </div>
+      {run.status === 'PAUSING' && (
+        <div className="ar-drain">
+          已停止派发新任务，正在等待当前调用返回并保存。显示“已暂停”后再关闭服务。
+        </div>
+      )}
+      {run.status === 'PAUSED' && (
+        <div className="ar-drain">
+          {run.pause_reason?.startsWith('quota_') &&
+            (run.quota_backend === 'agy_cli' ? 'Antigravity · ' : 'Codex · ')}
+          {reasons[run.pause_reason ?? ''] ?? '已保留检查点'}
+          {run.pause_reason === 'quota_reserve' &&
+            run.quota_remaining != null &&
+            '（剩余 ' + run.quota_remaining + '%）'}
+          {' · 已提交 ' + run.iteration + ' 步'}
+          {step && ' · 待继续 ' + step}
+          {spent ? ' · 请移除旧上限后继续。' : ''}
+        </div>
+      )}
+      {editing && (
+        <div className="ar-overlay">
+          <form className="ar-form" onSubmit={change} role="dialog" aria-label="额度设置">
+            <header>
+              <h2>额度设置</h2>
+            </header>
+            <div className="form-body">
+              <p>
+                已提交 {run.iteration} 步 · {time}。修改预留比例会保留检查点和模型锁定。
+              </p>
+              <BudgetFields limits={limits} />
+              {error && (
+                <span role="alert" className="ar-error">
+                  {error}
+                </span>
+              )}
+            </div>
+            <footer>
+              <button className="ar-btn" type="button" onClick={() => setEditing(false)}>
+                取消
+              </button>
+              <button className="ar-btn accent" disabled={saving}>
+                保存设置
+              </button>
+            </footer>
+          </form>
+        </div>
+      )}
       {stopped && (
         <div className="ar-halt">
           <TriangleAlert size={20} />
           <section>
             <b>已在检查点暂停 · {run.last_error_code}</b>
+            {step && <p>待继续 {step}</p>}
             <p>
               {run.last_error_backend} / {run.last_error_model} · {run.last_error_message}
             </p>
           </section>
-          <button disabled={busy} className="ar-btn" onClick={() => execute('resume')}>
+          <button
+            disabled={busy}
+            className="ar-btn"
+            onClick={() => (spent ? edit() : execute('resume'))}
+          >
             <RotateCcw size={14} />
             从检查点恢复
           </button>

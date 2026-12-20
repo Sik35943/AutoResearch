@@ -73,8 +73,10 @@ class EnabledTools(Record):
 
 
 class Execution(Record):
-    max_iterations: PositiveInt = 100
-    max_wall_hours: PositiveFloat = 24.0
+    max_iterations: PositiveInt | None = None
+    max_wall_hours: PositiveFloat | None = None
+    agy_reserve_percent: int = Field(default=0, ge=0, le=99)
+    codex_reserve_percent: int = Field(default=0, ge=0, le=99)
     branch_timeout_seconds: PositiveInt = 900
     sandbox_timeout_seconds: PositiveInt = 120
     sandbox_memory_mb: PositiveInt = 4096

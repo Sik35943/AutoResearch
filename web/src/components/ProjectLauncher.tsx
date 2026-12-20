@@ -16,6 +16,7 @@ import {
   Settings2,
 } from 'lucide-react'
 import { api } from '../api'
+import BudgetFields, { readLimits } from './BudgetFields'
 import {
   codexEfforts,
   standardEfforts,
@@ -29,7 +30,7 @@ export const labels: Record<string, string> = {
   IDLE: '未开始',
   RUNNING: '运行中',
   INITIALIZING: '初始化中',
-  PAUSING: '正在暂停',
+  PAUSING: '正在收尾',
   PAUSED: '已暂停',
   COMPLETED: '已结束',
   PAUSED_ON_ERROR: '异常暂停',
@@ -87,30 +88,35 @@ function useBackendModels(endpoint: string, emptyMessage: string, enabled: boole
 
 function PinEditor({
   name,
+  initial,
   codexCatalog,
   agyCatalog,
   effort,
   setEffort,
 }: {
   name: string
+  initial?: ModelPin | null
   codexCatalog: ReturnType<typeof useBackendModels>
   agyCatalog: ReturnType<typeof useBackendModels>
   effort: ReasoningEffort | null
   setEffort: (value: ReasoningEffort | null) => void
 }) {
-  const [backend, setBackend] = useState('codex_cli')
+  const [backend, setBackend] = useState<string>(initial?.backend ?? 'codex_cli')
   const [manual, setManual] = useState(false)
-  const [model, setModel] = useState('')
+  const [model, setModel] = useState(initial?.model ?? '')
   const isCodex = backend === 'codex_cli'
   const isAgy = backend === 'agy_cli'
   const hasCatalog = isCodex || isAgy
   const catalog = isAgy ? agyCatalog : codexCatalog
   const catalogLabel = isAgy ? 'Antigravity' : 'Codex'
-  const custom = !hasCatalog || manual || (!catalog.loading && !catalog.items.length)
   const match = hasCatalog ? catalog.items.find((item) => item.model === model.trim()) : undefined
+  const missingSaved =
+    !catalog.loading && !match && !!model && initial?.model === model && initial.backend === backend
+  const custom =
+    !hasCatalog || manual || missingSaved || (!catalog.loading && !catalog.items.length)
   const efforts: readonly ReasoningEffort[] =
     match?.efforts ?? (isCodex ? codexEfforts : standardEfforts)
-  const unavailable = !custom && !!model && !match
+  const unavailable = !catalog.loading && !custom && !!model && !match
   const invalidEffort = effort !== null && !efforts.includes(effort)
   return (
     <div className="pin-editor">
@@ -171,6 +177,7 @@ function PinEditor({
                   ? '正在读取模型…'
                   : '选择 ' + catalogLabel + ' 模型'}
             </option>
+            {catalog.loading && model && !match && <option value={model}>{model}</option>}
             {catalog.items.map((item) => (
               <option key={item.model} value={item.model} title={item.display_name}>
                 {item.display_name !== item.model
@@ -207,7 +214,7 @@ function PinEditor({
         </small>
       ) : effort === 'persistent' ? (
         <small className="effort-note">
-          持续推理适用于长任务。请在上方填写可验证的验收标准，运行仍受预算限制。
+          持续推理适用于长任务。请在上方填写可验证的验收标准。
         </small>
       ) : null}
       {hasCatalog && (
@@ -216,9 +223,11 @@ function PinEditor({
             {catalog.loading
               ? '正在查询本机 ' + catalogLabel + ' CLI…'
               : catalog.error ||
-                (unavailable
-                  ? '此前的模型已不在列表中。'
-                  : '本机 ' + catalogLabel + ' · ' + catalog.items.length + ' 个模型')}
+                (missingSaved
+                  ? '已保留原 ID，当前列表未列出此模型。'
+                  : unavailable
+                    ? '此前的模型已不在列表中。'
+                    : '本机 ' + catalogLabel + ' · ' + catalog.items.length + ' 个模型')}
           </span>
           <button
             type="button"
@@ -230,7 +239,13 @@ function PinEditor({
             刷新
           </button>
           {(!custom || catalog.items.length > 0) && (
-            <button type="button" onClick={() => setManual(!custom)}>
+            <button
+              type="button"
+              onClick={() => {
+                if (missingSaved) setModel('')
+                setManual(!custom)
+              }}
+            >
               {custom ? '返回列表' : '手动输入'}
             </button>
           )}
@@ -238,6 +253,13 @@ function PinEditor({
       )}
     </div>
   )
+}
+
+type Policy = Project['model_policy']
+const defaultsPath = '/api/system/model-defaults'
+
+function savePolicy(policy: Policy) {
+  return api<Policy>(defaultsPath, { method: 'PUT', body: JSON.stringify(policy) })
 }
 
 function ProjectForm({
@@ -250,6 +272,11 @@ function ProjectForm({
   choose: Props['choose']
 }) {
   const [overrides, setOverrides] = useState<string[]>([])
+  const [defaults, setDefaults] = useState<Policy | null | undefined>(
+    mode === 'new' ? undefined : null,
+  )
+  const [remember, setRemember] = useState(true)
+  const [notice, setNotice] = useState('')
   const codexCatalog = useBackendModels(
     '/api/system/codex/models',
     'Codex 未返回可见模型。',
@@ -266,6 +293,7 @@ function ProjectForm({
   const editor = (name: string) => (
     <PinEditor
       name={name}
+      initial={name ? defaults?.role_overrides[name] : defaults?.default}
       codexCatalog={codexCatalog}
       agyCatalog={agyCatalog}
       effort={effortFor(name)}
@@ -275,17 +303,75 @@ function ProjectForm({
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('')
   const file = useRef<HTMLInputElement>(null)
-  async function submit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault()
-    setBusy(true)
-    setError('')
-    const form = new FormData(e.currentTarget)
+  useEffect(() => {
+    if (mode !== 'new') return
+    const controller = new AbortController()
+    api<Policy | null>(defaultsPath, { signal: controller.signal })
+      .then((policy) => {
+        if (controller.signal.aborted) return
+        if (policy) {
+          const saved: Record<string, ReasoningEffort | null> = {
+            '': policy.default.reasoning_effort,
+          }
+          const enabled = Object.keys(roles).filter((key) => policy.role_overrides[key])
+          for (const key of enabled) saved[key] = policy.role_overrides[key]!.reasoning_effort
+          setEfforts(saved)
+          setOverrides(enabled)
+        }
+        setDefaults(policy)
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return
+        setRemember(false)
+        setError('无法读取本机模型偏好，仍可手动配置本次课题。')
+        setDefaults(null)
+      })
+    return () => controller.abort()
+  }, [mode])
+  function policyFrom(form: FormData): Policy {
     const value = (k: string) => String(form.get(k) ?? '').trim()
     const pin = (n: string): ModelPin => ({
       backend: value(n + 'backend') as ModelPin['backend'],
       model: value(n + 'model'),
       reasoning_effort: effortFor(n),
     })
+    return {
+      strict_pin: true,
+      halt_on_error: true,
+      default: pin(''),
+      role_overrides: Object.fromEntries(overrides.map((r) => [r, pin(r)])),
+    }
+  }
+  async function saveNow(form: HTMLFormElement) {
+    for (const input of form.querySelectorAll<HTMLInputElement | HTMLSelectElement>(
+      '.pin-fields input, .pin-fields select',
+    )) {
+      if (!input.checkValidity()) {
+        const section = input.closest('details')
+        if (section) section.open = true
+        input.reportValidity()
+        return
+      }
+    }
+    setBusy(true)
+    setError('')
+    try {
+      const saved = await savePolicy(policyFrom(new FormData(form)))
+      setDefaults(saved)
+      setNotice('已保存，下次新建课题时自动填入。')
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    if (busy || defaults === undefined) return
+    setBusy(true)
+    setError('')
+    const form = new FormData(e.currentTarget)
+    const value = (k: string) => String(form.get(k) ?? '').trim()
     const data =
       mode === 'new'
         ? {
@@ -298,15 +384,9 @@ function ProjectForm({
                 .map((item) => item.trim())
                 .filter(Boolean),
             },
-            model_policy: {
-              strict_pin: true,
-              halt_on_error: true,
-              default: pin(''),
-              role_overrides: Object.fromEntries(overrides.map((r) => [r, pin(r)])),
-            },
+            model_policy: policyFrom(form),
             execution: {
-              max_iterations: Number(value('iterations')),
-              max_wall_hours: Number(value('hours')),
+              ...readLimits(form),
               enabled_tools: { exa_search: form.has('exa') },
             },
           }
@@ -316,6 +396,13 @@ function ProjectForm({
         method: 'POST',
         body: mode === 'import' ? form : JSON.stringify(data),
       })
+      if (mode === 'new' && remember) {
+        try {
+          await savePolicy(project.model_policy)
+        } catch {
+          window.alert('课题已创建，但未能保存本机模型偏好。')
+        }
+      }
       close()
       choose(project)
     } catch (e) {
@@ -368,54 +455,74 @@ function ProjectForm({
                   placeholder="每行一条可验证的标准"
                 />
               </label>
-              <div>
-                <h4>
-                  <LockKeyhole size={14} /> 锁定模型
-                </h4>
-                {editor('')}
-                <small>开始后锁定后端、模型与推理强度。遇到错误将暂停并保留检查点。</small>
-              </div>
-              <details>
-                <summary>按角色单独锁定模型</summary>
-                {Object.entries(roles).map(([key, name]) => (
-                  <div key={key}>
+              {defaults === undefined ? (
+                <small>正在读取本机模型偏好…</small>
+              ) : (
+                <fieldset
+                  disabled={busy}
+                  className="model-preferences"
+                  onChange={() => setNotice('')}
+                >
+                  <div>
+                    <h4>
+                      <LockKeyhole size={14} /> 锁定模型
+                      {defaults && <small>已载入本机默认配置</small>}
+                    </h4>
+                    {editor('')}
+                    <small>开始后锁定后端、模型与推理强度。遇到错误将暂停并保留检查点。</small>
+                  </div>
+                  <details>
+                    <summary>
+                      按角色单独锁定模型{overrides.length ? '（' + overrides.length + '）' : ''}
+                    </summary>
+                    {Object.entries(roles).map(([key, name]) => (
+                      <div key={key}>
+                        <label className="check-line">
+                          <input
+                            type="checkbox"
+                            checked={overrides.includes(key)}
+                            onChange={(e) => {
+                              if (!e.target.checked)
+                                setEfforts((current) => ({
+                                  ...current,
+                                  [key]: defaults?.role_overrides[key]
+                                    ? defaults.role_overrides[key]!.reasoning_effort
+                                    : 'medium',
+                                }))
+                              setOverrides(
+                                e.target.checked
+                                  ? [...overrides, key]
+                                  : overrides.filter((k) => k !== key),
+                              )
+                            }}
+                          />
+                          {name}
+                        </label>
+                        {overrides.includes(key) && editor(key)}
+                      </div>
+                    ))}
+                  </details>
+                  <div className="model-save">
                     <label className="check-line">
                       <input
                         type="checkbox"
-                        checked={overrides.includes(key)}
-                        onChange={(e) => {
-                          if (!e.target.checked)
-                            setEfforts((current) => ({ ...current, [key]: 'medium' }))
-                          setOverrides(
-                            e.target.checked
-                              ? [...overrides, key]
-                              : overrides.filter((k) => k !== key),
-                          )
-                        }}
+                        checked={remember}
+                        onChange={(e) => setRemember(e.target.checked)}
                       />
-                      {name}
+                      创建后记住模型和角色设置
                     </label>
-                    {overrides.includes(key) && editor(key)}
+                    <button
+                      className="ar-btn"
+                      type="button"
+                      onClick={(e) => saveNow(e.currentTarget.form!)}
+                    >
+                      立即设为默认
+                    </button>
                   </div>
-                ))}
-              </details>
-              <div className="ar-row">
-                <label>
-                  迭代上限
-                  <input type="number" name="iterations" min="1" required defaultValue={100} />
-                </label>
-                <label>
-                  时间上限（小时）
-                  <input
-                    type="number"
-                    name="hours"
-                    min="0.01"
-                    step="any"
-                    required
-                    defaultValue={24}
-                  />
-                </label>
-              </div>
+                  {notice && <small role="status">{notice}</small>}
+                </fieldset>
+              )}
+              <BudgetFields />
               <label className="check-line">
                 <input type="checkbox" name="exa" />
                 允许将课题标题和检索词发至 Exa 搜索文献
@@ -442,7 +549,7 @@ function ProjectForm({
           <button className="ar-btn" type="button" onClick={close}>
             取消
           </button>
-          <button className="ar-btn accent" disabled={busy}>
+          <button className="ar-btn accent" disabled={busy || defaults === undefined}>
             {busy ? '处理中…' : { new: '创建课题', open: '打开项目', import: '导入项目' }[mode]}
             <ArrowRight size={15} />
           </button>

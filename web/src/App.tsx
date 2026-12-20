@@ -62,7 +62,11 @@ function Workspace({
       if (e.event_type === 'AGENT_LOG') return
       if (e.event_type === 'TASK_FAILED') setIssue(String(e.payload.message))
       if (e.event_type === 'MANUSCRIPT_STARTED') setWriting(true)
-      if (['MANUSCRIPT_READY', 'TASK_FAILED', 'RUN_HALTED_ON_ERROR'].includes(e.event_type))
+      if (
+        ['MANUSCRIPT_READY', 'TASK_FAILED', 'RUN_HALTED_ON_ERROR', 'RUN_PAUSED'].includes(
+          e.event_type,
+        )
+      )
         setWriting(false)
       if (!timer.current)
         timer.current = window.setTimeout(() => {

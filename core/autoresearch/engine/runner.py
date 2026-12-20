@@ -33,6 +33,7 @@ from ..storage.references import search_references
 from ..tools.exa_search import exa_search
 from .critic import evaluate
 from .guardrails import Budget, checkpoint, clean, get_checkpoint, halt, verify_policy
+from .progress import Drain, Progress, clear_step
 from .prompts import Context
 from .scheduler import director_digest, match_wants, relevant_cards, select_branch
 
@@ -107,27 +108,32 @@ def _wake(ctx):
 
 
 async def _initialize(ctx, budget):
+    ctx.progress.check()
+    ctx.progress.start("init")
     problem = ctx.manifest.problem
     enabled = ctx.manifest.execution.enabled_tools
-    local = search_references(ctx.db, problem.title) if enabled.local_references else []
-    literature = (
-        await exa_search(problem.title, api_key_env=ctx.config.tools.exa_api_key_env)
-        if enabled.exa_search
-        else None
-    )
+    if "barriers" not in ctx.progress.step:
+        local = search_references(ctx.db, problem.title) if enabled.local_references else []
+        literature = (
+            await exa_search(problem.title, api_key_env=ctx.config.tools.exa_api_key_env)
+            if enabled.exa_search
+            else None
+        )
+        ctx.progress.step["barriers"] = {"local_references": local, "barrier_search": literature}
+        checkpoint(ctx.db, "inflight", ctx.progress.step)
     with TemporaryDirectory() as tmp:
         init = await ctx.ask(
             "director",
             {
                 "step": "AXIOM_INIT",
                 "problem": problem.model_dump(),
-                "local_references": local,
-                "barrier_search": literature,
+                **ctx.progress.step["barriers"],
             },
             AxiomInitOutput,
             Path(tmp),
         )
     with transaction(ctx.db):
+        clear_step(ctx.db)
         for key in ("initial_axioms", "known_barriers", "hidden_assumptions"):
             setattr(problem, key, list(dict.fromkeys(getattr(problem, key) + getattr(init, key))))
         stage_write(ctx.db, ctx.root / "manifest.yaml", manifest_bytes(ctx.manifest))
@@ -205,6 +211,8 @@ def _commit_cards(ctx, prepared):
 
 async def _review(ctx, iteration, budget):
     db = ctx.db
+    ctx.progress.check()
+    ctx.progress.start("review")
     with TemporaryDirectory() as tmp:
         result = await ctx.ask(
             "director",
@@ -221,6 +229,7 @@ async def _review(ctx, iteration, budget):
         if row:
             pruned[bid] = await _harvest(ctx, decode_row(row), "PRUNED")
     with transaction(db):
+        clear_step(db)
         for bid, cards in pruned.items():
             _commit_cards(ctx, cards)
             db.execute(
@@ -252,6 +261,7 @@ async def _review(ctx, iteration, budget):
 
 
 def _finish(db, status, reason):
+    checkpoint(db, "pause_reason", reason if status == "PAUSED" else None)
     db.execute(
         "UPDATE run_state SET status=?,updated_at=?,active_branch_ids_json='[]'", (status, utcnow())
     )
@@ -264,8 +274,8 @@ async def _step(ctx, branch, budget):
     role = "synthesizer" if branch["epistemic_move"] == "SYNTHESIS" else "explorer"
     pin = ctx.manifest.model_policy.for_role(role)
     with transaction(db):
-        if state(db)["status"] == "PAUSING":
-            return
+        ctx.progress.check()
+        ctx.progress.start("branch", bid)
         db.execute(
             """UPDATE branches SET status='ACTIVE',provenance_backend=?,provenance_model=?,
                   updated_at=? WHERE id=?""",
@@ -306,7 +316,11 @@ async def _step(ctx, branch, budget):
     (work / "scripts").mkdir(exist_ok=True)
     output = await ctx.ask(role, data, ExplorerOutput, work, bid)
     summary = clean(output.summary_markdown, ctx.root, ctx.config)
-    atomic_write(notes, (past + "\n\n" + summary).strip().encode())
+    if not ctx.progress.step.get("notes_saved"):
+        with transaction(db):
+            stage_write(db, notes, (past + "\n\n" + summary).strip().encode())
+            ctx.progress.step["notes_saved"] = True
+            checkpoint(db, "inflight", ctx.progress.step)
     for item in output.candidate_cards:
         uri = item.repro_script_uri
         if uri and uri.startswith(branch["workspace_uri"] + "/scripts/"):
@@ -328,6 +342,7 @@ async def _step(ctx, branch, budget):
     if output.outcome == "DEAD_END":
         prepared.extend(await _harvest(ctx, branch, "DEAD_END"))
     with transaction(db):
+        clear_step(db)
         promoted = _commit_cards(ctx, prepared)
         for proposal in output.child_branches:
             _spawn(ctx, proposal, bid)
@@ -373,6 +388,14 @@ async def _step(ctx, branch, budget):
         )
 
 
+def budget_completed(db):
+    """Recognize the terminal marker written by older releases."""
+    row = db.execute(
+        "SELECT payload_json FROM events WHERE event_type='RUN_COMPLETED' ORDER BY seq DESC LIMIT 1"
+    ).fetchone()
+    return bool(row and json.loads(row[0]).get("reason") == "budget")
+
+
 def request_pause(root):
     with closing(connect(root)) as db, transaction(db):
         changed = db.execute(
@@ -409,15 +432,17 @@ class Runner:
             initial = state(db)["status"]
             if initial in {"PAUSED_ON_ERROR", "PAUSED"} and not resume:
                 raise ValueError("An explicit resume is required")
-            if initial == "COMPLETED":
+            if initial == "COMPLETED" and not (resume and budget_completed(db)):
                 return state(db)
             budget = Budget(ctx)
             try:
                 if resume and (previous := get_checkpoint(db, "manuscript_pending")):
                     await self._paper(ctx, previous)
                     return state(db)
+                ctx.progress = Progress(ctx, budget)
                 with transaction(db):
                     verify_policy(ctx)
+                    checkpoint(db, "pause_reason", None)
                     db.execute(
                         "UPDATE branches SET status='PENDING',updated_at=? WHERE status IN ('ACTIVE','INTERRUPTED')",
                         (utcnow(),),
@@ -435,17 +460,22 @@ class Runner:
                 while True:
                     current = state(db)
                     n = current["iteration"]
-                    if current["status"] == "PAUSING":
-                        with transaction(db):
-                            budget.save()
-                            _finish(db, "PAUSED", "requested")
-                        break
+                    ctx.progress.check()
+                    pending = get_checkpoint(db, "inflight")
+                    if pending and pending["kind"] == "branch":
+                        row = db.execute(
+                            "SELECT * FROM branches WHERE id=? AND status='PENDING'",
+                            (pending["branch_id"],),
+                        ).fetchone()
+                        if not row:
+                            raise ValueError("Missing pending branch checkpoint")
+                        await _step(ctx, decode_row(row), budget)
+                        continue
+                    if pending and pending["kind"] == "review":
+                        if await _review(ctx, n, budget):
+                            break
+                        continue
                     _wake(ctx)
-                    if budget.exhausted(n):
-                        with transaction(db):
-                            budget.save()
-                            _finish(db, "COMPLETED", "budget")
-                        break
                     branch = select_branch(db)
                     due = (n > 0 and n % 5 == 0) or current["stagnation_counter"] >= 4
                     if (due or not branch) and get_checkpoint(db, "reviewed") != n:
@@ -458,12 +488,16 @@ class Runner:
                             _finish(db, "PAUSED", "no_pending_branches")
                         break
                     await _step(ctx, branch, budget)
+            except Drain as pause:
+                ctx.progress.pause(str(pause))
             except Exception as exc:  # noqa: BLE001 - last boundary before a durable halt
                 halt(ctx, exc, budget)
             return state(db)
 
     async def manuscript(self):
         with self.session() as ctx:
+            if get_checkpoint(ctx.db, "manuscript_pending"):
+                raise ValueError("请从检查点继续已有的论文写作任务。")
             if state(ctx.db)["status"] == "PAUSED_ON_ERROR":
                 raise ValueError("Resume the halted run first")
             try:
@@ -478,11 +512,19 @@ class Runner:
         ctx.role = "manuscript"
         with transaction(ctx.db):
             verify_policy(ctx)
+            if not get_checkpoint(ctx.db, "manuscript_pending"):
+                checkpoint(ctx.db, "before_paper_reason", get_checkpoint(ctx.db, "pause_reason"))
             checkpoint(ctx.db, "manuscript_pending", previous)
             emit(ctx.db, "MANUSCRIPT_STARTED", actor_role="manuscript")
-        result = await write_manuscript(ctx)
+        try:
+            result = await write_manuscript(ctx)
+        except Drain as pause:
+            with transaction(ctx.db):
+                _finish(ctx.db, "PAUSED", str(pause))
+            return state(ctx.db)
         with transaction(ctx.db):
             checkpoint(ctx.db, "manuscript_pending", None)
+            checkpoint(ctx.db, "pause_reason", get_checkpoint(ctx.db, "before_paper_reason"))
             ctx.db.execute(
                 """UPDATE run_state SET status=?,updated_at=?,last_error_code=NULL,
                             last_error_message=NULL,last_error_backend=NULL,last_error_model=NULL""",

@@ -17,7 +17,19 @@ export interface ModelPin {
   model: string
   reasoning_effort: ReasoningEffort | null
 }
+export interface Limits {
+  branch_timeout_seconds: number
+  max_iterations: number | null
+  max_wall_hours: number | null
+  codex_reserve_percent: number
+  agy_reserve_percent: number
+}
 export interface RunState {
+  limits?: Limits
+  pause_reason?: string | null
+  next_action?: { role: string; branch_id: string | null } | null
+  quota_remaining?: number | null
+  quota_backend?: string | null
   status:
     | 'IDLE'
     | 'RUNNING'
@@ -48,9 +60,7 @@ export interface Project {
     halt_on_error: true
     role_overrides: Record<string, ModelPin | null>
   }
-  execution: {
-    max_iterations: number
-    max_wall_hours: number
+  execution: Limits & {
     enabled_tools: Record<string, boolean | string>
   }
   problem: {

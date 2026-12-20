@@ -63,7 +63,7 @@ def _model(item: dict) -> CodexModel | None:
     )
 
 
-async def _read_catalog(proc) -> list[CodexModel]:
+async def _read_catalog(proc, *, quota=False):
     async def send(method, params, request_id=None):
         message = {"method": method, "params": params}
         if request_id is not None:
@@ -92,6 +92,9 @@ async def _read_catalog(proc) -> list[CodexModel]:
     )
     await response(1)
     await send("initialized", {})
+    if quota:
+        await send("account/rateLimits/read", {}, 2)
+        return _remaining(await response(2))
     models = {}
     seen = set()
     params = {"limit": 100, "includeHidden": False}
@@ -113,7 +116,34 @@ async def _read_catalog(proc) -> list[CodexModel]:
     raise CatalogError("模型列表分页异常，请重新获取。")
 
 
+def _remaining(result: dict) -> float | None:
+    """Only the standard Codex windows, never another product's credits."""
+    limits = result.get("rateLimits") or {}
+    if not isinstance(limits, dict):
+        return None
+    if result.get("ordinaryUsageAllowed") is False or limits.get("spendControlReached"):
+        return 0
+    windows = [limits.get(name) for name in ("primary", "secondary")]
+    used = [w.get("usedPercent") for w in windows if isinstance(w, dict)]
+    if not used or not all(type(x) in (float, int) and 0 <= x <= 100 for x in used):
+        return None
+    return 100 - max(used)
+
+
 async def list_codex_models(cli: CodexCLI, timeout: float = 12) -> list[CodexModel]:
+    return await _query(cli, timeout, quota=False)
+
+
+async def remaining_quota(cli: CodexCLI) -> float | None:
+    if cli.auth_mode != "subscription":
+        return None
+    try:
+        return await _query(cli, 12, quota=True)
+    except CatalogError:
+        return None
+
+
+async def _query(cli, timeout, *, quota):
     try:
         with TemporaryDirectory(prefix="ar-catalog-") as tmp:
             proc = await asyncio.create_subprocess_exec(
@@ -128,7 +158,7 @@ async def list_codex_models(cli: CodexCLI, timeout: float = 12) -> list[CodexMod
             )
             try:
                 async with asyncio.timeout(timeout):
-                    return await _read_catalog(proc)
+                    return await _read_catalog(proc, quota=quota)
             finally:
                 proc.stdin.close()
                 with suppress(TimeoutError):

@@ -30,8 +30,9 @@ def _parser() -> argparse.ArgumentParser:
     new.add_argument("--backend", choices=("codex_cli", "agy_cli", "http_api"), default="codex_cli")
     new.add_argument("--model", required=True, help="Exact model ID")
     new.add_argument("--reasoning-effort", choices=CODEX_EFFORTS)
-    new.add_argument("--max-iterations", type=int, default=100)
-    new.add_argument("--max-wall-hours", type=float, default=24.0)
+    new.add_argument("--max-iterations", type=int)
+    new.add_argument("--max-wall-hours", type=float)
+    new.add_argument("--reserve-percent", type=int, default=10)
     new.add_argument("--no-exa", action="store_true", help="Disable online literature lookup")
 
     for command, description in (
@@ -106,6 +107,8 @@ def _new(args: argparse.Namespace) -> Path:
         execution={
             "max_iterations": args.max_iterations,
             "max_wall_hours": args.max_wall_hours,
+            "codex_reserve_percent": args.reserve_percent,
+            "agy_reserve_percent": args.reserve_percent,
             "enabled_tools": {"exa_search": not args.no_exa},
         },
     )

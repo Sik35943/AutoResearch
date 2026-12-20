@@ -34,6 +34,8 @@ def _source(root: Path, prefix: str, candidate: CandidateCard) -> tuple[str, str
 
 
 async def _probe(ctx, branch_id, source, extension=".py") -> dict:
+    if progress := getattr(ctx, "progress", None):
+        progress.check(_TOOLS[extension], branch_id)
     limits = ctx.manifest.execution
     local = ctx.config.tools
     tool = _TOOLS[extension]

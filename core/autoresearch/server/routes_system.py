@@ -1,5 +1,6 @@
 """Machine preferences are deliberately separate from the portable project API."""
 
+import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, Header, HTTPException, Response
@@ -9,9 +10,12 @@ from pydantic import StrictBool
 from .. import config
 from ..backends.agy_cli import AgyCLI
 from ..backends.agy_models import AgyModel, list_agy_models
+from ..backends.agy_quota import read_groups
 from ..backends.codex_cli import CodexCLI
-from ..backends.codex_models import CatalogError, CodexModel, list_codex_models
+from ..backends.codex_models import CatalogError, CodexModel, list_codex_models, remaining_quota
 from ..models.common import Record
+from ..models.manifest import ModelPolicy
+from ..storage.db import atomic_write
 from ..tools.formal_verifiers import formal_capabilities
 from ..tools.latex_runner import detect_latex
 from ..tools.latex_setup import install_latex
@@ -21,9 +25,47 @@ from ..tools.z3_setup import install_z3
 router = APIRouter(prefix="/api/system")
 
 
+def _defaults_file():
+    # Keep preferences outside the project and independent of settings form updates.
+    path = config.config_path().with_name("model-defaults.json")
+    if path.is_symlink() or any(p.suffix.lower() == ".arproj" for p in path.resolve().parents):
+        raise HTTPException(400, "模型偏好必须保存在项目目录之外。")
+    return path
+
+
+@router.get("/model-defaults")
+def model_defaults(response: Response) -> ModelPolicy | None:
+    response.headers["Cache-Control"] = "no-store"
+    path = _defaults_file()
+    return ModelPolicy.model_validate_json(path.read_bytes()) if path.is_file() else None
+
+
+@router.put("/model-defaults")
+def save_model_defaults(policy: ModelPolicy) -> ModelPolicy:
+    path = _defaults_file()
+    with FileLock(str(path) + ".lock"):
+        atomic_write(path, policy.model_dump_json(indent=2).encode())
+    return policy
+
+
 @router.get("/doctor")
 async def capabilities():
     return await config.doctor()
+
+
+@router.get("/quota")
+async def quota(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    backends = config.load_config().backends
+    codex, agy = await asyncio.gather(
+        remaining_quota(CodexCLI(**backends.codex_cli.model_dump())),
+        read_groups(AgyCLI(**backends.agy_cli.model_dump())),
+    )
+    return {
+        "Codex": codex,
+        "Antigravity · Gemini": agy.get("gemini"),
+        "Antigravity · Claude / GPT": agy.get("3p"),
+    }
 
 
 @router.get("/codex/models")
@@ -58,7 +100,9 @@ def install_tool(
 ):
     if not body.confirm or x_autoresearch_install != "confirm":
         raise HTTPException(403, "需要确认安装。")
-    is_ready = (lambda: bool(detect_latex())) if tool == "latex" else (lambda: formal_capabilities()[tool])
+    is_ready = (
+        (lambda: bool(detect_latex())) if tool == "latex" else (lambda: formal_capabilities()[tool])
+    )
     if not is_ready():
         try:
             if tool == "lean4":

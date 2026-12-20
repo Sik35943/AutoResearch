@@ -61,9 +61,13 @@ class Budget:
     def used(self):
         return self.elapsed + monotonic() - self.start
 
-    def exhausted(self, iteration):
+    def limit(self, iteration):
         limits = self.ctx.manifest.execution
-        return iteration >= limits.max_iterations or self.used() >= limits.max_wall_hours * 3600
+        if limits.max_iterations is not None and iteration >= limits.max_iterations:
+            return "iterations"
+        if limits.max_wall_hours is not None and self.used() >= limits.max_wall_hours * 3600:
+            return "time"
+        return None
 
 
 def halt(ctx, exc, budget=None):

@@ -266,17 +266,6 @@ function StorageSettings({ config }: { config: Config }) {
             <option value="docker">Docker 容器</option>
           </select>
         </label>
-        <label>
-          最大并行数
-          <input
-            required
-            name="workers"
-            type="number"
-            min={1}
-            max={128}
-            defaultValue={config.tools.max_parallel_workers}
-          />
-        </label>
       </div>
       <label hidden={sandbox !== 'docker'}>
         Docker 镜像
@@ -384,7 +373,7 @@ export default function SettingsModal({ doctor, onClose, onSaved }: Props) {
           exa_api_key_env: get('exaEnv'),
           sandbox_mode: get('sandbox'),
           docker_image: get('image') || config.tools.docker_image,
-          max_parallel_workers: Number(get('workers')),
+          max_parallel_workers: config.tools.max_parallel_workers,
         },
       })
       await api<Config>('/api/system/config', { method: 'PUT', body })
