@@ -17,7 +17,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from yaml import YAMLError
 
 from ..engine.runner import request_pause
-from . import routes_data, routes_engine, routes_projects, routes_system, ws
+from . import routes_advisor, routes_data, routes_engine, routes_projects, routes_system, ws
 
 
 class LocalOrigin:
@@ -85,7 +85,7 @@ def create_app(*, backend=None, static_dir: Path | None = None):
         sqlite3.DatabaseError,
     ):
         app.add_exception_handler(error, problem)
-    for module in (routes_projects, routes_system, routes_data, routes_engine, ws):
+    for module in (routes_projects, routes_system, routes_advisor, routes_data, routes_engine, ws):
         app.include_router(module.router)
 
     if static_dir is None:

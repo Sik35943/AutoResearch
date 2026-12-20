@@ -14,9 +14,12 @@ import {
   X,
   Network,
   Settings2,
+  Sparkles,
 } from 'lucide-react'
+import TopicAdvisor, { CopyDraft, type Draft } from './TopicAdvisor'
 import { api } from '../api'
 import BudgetFields, { readLimits } from './BudgetFields'
+import VoiceInput from './VoiceInput'
 import {
   codexEfforts,
   standardEfforts,
@@ -88,6 +91,7 @@ function useBackendModels(endpoint: string, emptyMessage: string, enabled: boole
 
 function PinEditor({
   name,
+  reportPin,
   initial,
   codexCatalog,
   agyCatalog,
@@ -95,6 +99,7 @@ function PinEditor({
   setEffort,
 }: {
   name: string
+  reportPin?: (pin: ModelPin | null) => void
   initial?: ModelPin | null
   codexCatalog: ReturnType<typeof useBackendModels>
   agyCatalog: ReturnType<typeof useBackendModels>
@@ -118,6 +123,13 @@ function PinEditor({
     match?.efforts ?? (isCodex ? codexEfforts : standardEfforts)
   const unavailable = !catalog.loading && !custom && !!model && !match
   const invalidEffort = effort !== null && !efforts.includes(effort)
+  useEffect(() => {
+    reportPin?.(
+      model.trim() && !invalidEffort && !unavailable
+        ? { backend: backend as ModelPin['backend'], model: model.trim(), reasoning_effort: effort }
+        : null,
+    )
+  }, [reportPin, model, backend, effort, invalidEffort, unavailable])
   return (
     <div className="pin-editor">
       <div className="pin-fields">
@@ -213,9 +225,7 @@ function PinEditor({
           所选模型不支持 {effort}，请重新选择推理强度。
         </small>
       ) : effort === 'persistent' ? (
-        <small className="effort-note">
-          持续推理适用于长任务。请在上方填写可验证的验收标准。
-        </small>
+        <small className="effort-note">持续推理适用于长任务。请在上方填写可验证的验收标准。</small>
       ) : null}
       {hasCatalog && (
         <div className="pin-source">
@@ -272,6 +282,35 @@ function ProjectForm({
   choose: Props['choose']
 }) {
   const [overrides, setOverrides] = useState<string[]>([])
+  const [advisor, setAdvisor] = useState(false)
+  const [thinking, setThinking] = useState(false)
+  const [listening, setListening] = useState(false)
+  const voice = { active: listening, setActive: setListening }
+  const dictation = (name: string, label: string, key: keyof Draft) => (
+    <VoiceInput
+      {...voice}
+      name={name}
+      label={label}
+      disabled={thinking || busy}
+      onText={(value) => setDraft((prev) => ({ ...prev, [key]: value }))}
+    />
+  )
+  const [draft, setDraft] = useState<Draft>({ title: '', statement: '', criteria: '' })
+  const [director, setDirector] = useState<ModelPin | null>(null)
+  const modelArea = useRef<HTMLFieldSetElement>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
+  function configure() {
+    const name = overrides.includes('director') ? 'director' : ''
+    if (name) modelArea.current?.querySelector('details')?.setAttribute('open', '')
+    const field = modelArea.current?.querySelector<HTMLElement>('[name="' + name + 'model"]')
+    field?.scrollIntoView({ block: 'center' })
+    field?.focus()
+  }
+  function applyDraft(next: Draft) {
+    setDraft(next)
+    bodyRef.current?.scrollIntoView({ block: 'start' })
+    bodyRef.current?.scrollTo({ top: 0 })
+  }
   const [defaults, setDefaults] = useState<Policy | null | undefined>(
     mode === 'new' ? undefined : null,
   )
@@ -293,6 +332,9 @@ function ProjectForm({
   const editor = (name: string) => (
     <PinEditor
       name={name}
+      reportPin={
+        name === (overrides.includes('director') ? 'director' : '') ? setDirector : undefined
+      }
       initial={name ? defaults?.role_overrides[name] : defaults?.default}
       codexCatalog={codexCatalog}
       agyCatalog={agyCatalog}
@@ -367,7 +409,7 @@ function ProjectForm({
   }
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
-    if (busy || defaults === undefined) return
+    if (busy || thinking || listening || defaults === undefined) return
     setBusy(true)
     setError('')
     const form = new FormData(e.currentTarget)
@@ -414,143 +456,239 @@ function ProjectForm({
     <div
       className="ar-overlay"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !busy) close()
+        if (e.target === e.currentTarget && !busy && !thinking && !advisor && !listening) close()
       }}
     >
-      <form className="ar-form" role="dialog" aria-modal="true" onSubmit={submit}>
+      <form
+        className={'ar-form' + (advisor ? ' advisor-open' : '')}
+        role="dialog"
+        aria-modal="true"
+        onSubmit={submit}
+        onKeyDown={(e) => {
+          if (
+            mode === 'new' &&
+            e.key === 'Enter' &&
+            e.target instanceof HTMLInputElement &&
+            !e.nativeEvent.isComposing
+          )
+            e.preventDefault()
+        }}
+      >
         <header>
           <h2>{{ new: '新建研究课题', open: '打开本机项目', import: '导入便携项目包' }[mode]}</h2>
-          <button type="button" aria-label="关闭" className="ar-icon" onClick={close}>
+          {mode === 'new' && (
+            <button
+              type="button"
+              className="ar-btn advisor-toggle"
+              aria-expanded={advisor}
+              disabled={listening}
+              onClick={() => setAdvisor(!advisor)}
+            >
+              <Sparkles size={15} />
+              {advisor ? '收起助手' : '提示词助手'}
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label="关闭"
+            className="ar-icon"
+            disabled={busy || thinking}
+            onClick={close}
+          >
             <X size={18} />
           </button>
         </header>
-        <div className="form-body">
-          {mode === 'new' ? (
-            <>
-              <label>
-                课题名称
-                <input
-                  name="name"
-                  required
-                  autoFocus
-                  placeholder="为研究课题命名"
-                  maxLength={100}
-                />
-              </label>
-              <label>
-                研究问题
-                <textarea
-                  name="statement"
-                  rows={4}
-                  placeholder="描述要解决的问题、已知条件和研究边界…"
-                  required
-                />
-              </label>
-              <label>
-                验收标准 <small>{persistent ? '持续推理必填' : '选填'}</small>
-                <textarea
-                  name="criteria"
-                  required={persistent}
-                  rows={2}
-                  placeholder="每行一条可验证的标准"
-                />
-              </label>
-              {defaults === undefined ? (
-                <small>正在读取本机模型偏好…</small>
-              ) : (
-                <fieldset
-                  disabled={busy}
-                  className="model-preferences"
-                  onChange={() => setNotice('')}
-                >
+        <div className="topic-layout">
+          {mode === 'new' && (
+            <TopicAdvisor
+              voice={voice}
+              open={advisor}
+              draft={draft}
+              setDraft={applyDraft}
+              director={director}
+              busy={thinking}
+              setBusy={setThinking}
+              configure={configure}
+            />
+          )}
+          <div className="form-body" ref={bodyRef}>
+            {mode === 'new' ? (
+              <>
+                {advisor && (
+                  <div className="advisor-draft-head">
+                    <b>课题草稿</b>
+                    <small>可以直接编辑，确认后再创建</small>
+                  </div>
+                )}
+                <div className="voice-field">
                   <div>
-                    <h4>
-                      <LockKeyhole size={14} /> 锁定模型
-                      {defaults && <small>已载入本机默认配置</small>}
-                    </h4>
-                    {editor('')}
-                    <small>开始后锁定后端、模型与推理强度。遇到错误将暂停并保留检查点。</small>
+                    <label htmlFor="topic-name">课题名称</label>
+                    {dictation('name', '课题名称', 'title')}
                   </div>
-                  <details>
-                    <summary>
-                      按角色单独锁定模型{overrides.length ? '（' + overrides.length + '）' : ''}
-                    </summary>
-                    {Object.entries(roles).map(([key, name]) => (
-                      <div key={key}>
-                        <label className="check-line">
-                          <input
-                            type="checkbox"
-                            checked={overrides.includes(key)}
-                            onChange={(e) => {
-                              if (!e.target.checked)
-                                setEfforts((current) => ({
-                                  ...current,
-                                  [key]: defaults?.role_overrides[key]
-                                    ? defaults.role_overrides[key]!.reasoning_effort
-                                    : 'medium',
-                                }))
-                              setOverrides(
-                                e.target.checked
-                                  ? [...overrides, key]
-                                  : overrides.filter((k) => k !== key),
-                              )
-                            }}
-                          />
-                          {name}
-                        </label>
-                        {overrides.includes(key) && editor(key)}
-                      </div>
-                    ))}
-                  </details>
-                  <div className="model-save">
-                    <label className="check-line">
-                      <input
-                        type="checkbox"
-                        checked={remember}
-                        onChange={(e) => setRemember(e.target.checked)}
-                      />
-                      创建后记住模型和角色设置
+                  <input
+                    id="topic-name"
+                    name="name"
+                    value={draft.title}
+                    readOnly={thinking || listening}
+                    onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+                    required
+                    autoFocus
+                    placeholder="为研究课题命名"
+                    maxLength={100}
+                  />
+                </div>
+                <div className="voice-field">
+                  <div>
+                    <label htmlFor="topic-statement">研究问题</label>
+                    {dictation('statement', '研究问题', 'statement')}
+                  </div>
+                  <textarea
+                    id="topic-statement"
+                    name="statement"
+                    value={draft.statement}
+                    readOnly={thinking || listening}
+                    onChange={(e) => setDraft({ ...draft, statement: e.target.value })}
+                    rows={advisor ? 8 : 4}
+                    placeholder="描述要解决的问题、已知条件和研究边界…"
+                    required
+                  />
+                </div>
+                <div className="voice-field">
+                  <div>
+                    <label htmlFor="topic-criteria">
+                      验收标准 <small>{persistent ? '持续推理必填' : '选填'}</small>
                     </label>
-                    <button
-                      className="ar-btn"
-                      type="button"
-                      onClick={(e) => saveNow(e.currentTarget.form!)}
-                    >
-                      立即设为默认
-                    </button>
+                    {dictation('criteria', '验收标准', 'criteria')}
                   </div>
-                  {notice && <small role="status">{notice}</small>}
-                </fieldset>
-              )}
-              <BudgetFields />
-              <label className="check-line">
-                <input type="checkbox" name="exa" />
-                允许将课题标题和检索词发至 Exa 搜索文献
+                  <textarea
+                    id="topic-criteria"
+                    name="criteria"
+                    value={draft.criteria}
+                    readOnly={thinking || listening}
+                    onChange={(e) => setDraft({ ...draft, criteria: e.target.value })}
+                    required={persistent}
+                    rows={advisor ? 6 : 2}
+                    placeholder="每行一条可验证的标准"
+                  />
+                  {!advisor && <small>普通话听写由浏览器处理，可能使用在线语音服务。</small>}
+                </div>
+                {defaults === undefined ? (
+                  <small>正在读取本机模型偏好…</small>
+                ) : (
+                  <fieldset
+                    disabled={busy || thinking}
+                    ref={modelArea}
+                    className="model-preferences"
+                    onChange={() => setNotice('')}
+                  >
+                    <div>
+                      <h4>
+                        <LockKeyhole size={14} /> 锁定模型
+                        {defaults && <small>已载入本机默认配置</small>}
+                      </h4>
+                      {editor('')}
+                      <small>开始后锁定后端、模型与推理强度。遇到错误将暂停并保留检查点。</small>
+                    </div>
+                    <details>
+                      <summary>
+                        按角色单独锁定模型{overrides.length ? '（' + overrides.length + '）' : ''}
+                      </summary>
+                      {Object.entries(roles).map(([key, name]) => (
+                        <div key={key}>
+                          <label className="check-line">
+                            <input
+                              type="checkbox"
+                              checked={overrides.includes(key)}
+                              onChange={(e) => {
+                                if (!e.target.checked)
+                                  setEfforts((current) => ({
+                                    ...current,
+                                    [key]: defaults?.role_overrides[key]
+                                      ? defaults.role_overrides[key]!.reasoning_effort
+                                      : 'medium',
+                                  }))
+                                setOverrides(
+                                  e.target.checked
+                                    ? [...overrides, key]
+                                    : overrides.filter((k) => k !== key),
+                                )
+                              }}
+                            />
+                            {name}
+                          </label>
+                          {overrides.includes(key) && editor(key)}
+                        </div>
+                      ))}
+                    </details>
+                    <div className="model-save">
+                      <label className="check-line">
+                        <input
+                          type="checkbox"
+                          checked={remember}
+                          onChange={(e) => setRemember(e.target.checked)}
+                        />
+                        创建后记住模型和角色设置
+                      </label>
+                      <button
+                        className="ar-btn"
+                        type="button"
+                        onClick={(e) => saveNow(e.currentTarget.form!)}
+                      >
+                        立即设为默认
+                      </button>
+                    </div>
+                    {notice && <small role="status">{notice}</small>}
+                  </fieldset>
+                )}
+                <BudgetFields />
+                <label className="check-line">
+                  <input type="checkbox" name="exa" />
+                  允许将课题标题和检索词发至 Exa 搜索文献
+                </label>
+              </>
+            ) : mode === 'open' ? (
+              <label>
+                本机 .arproj 文件夹路径
+                <input
+                  autoFocus
+                  name="path"
+                  required
+                  placeholder="D:/ResearchVaults/topic.arproj"
+                />
               </label>
-            </>
-          ) : mode === 'open' ? (
-            <label>
-              本机 .arproj 文件夹路径
-              <input autoFocus name="path" required placeholder="D:/ResearchVaults/topic.arproj" />
-            </label>
-          ) : (
-            <label>
-              选择包含单个 .arproj 文件夹的 ZIP 文件
-              <input type="file" ref={file} name="file" required accept=".zip" />
-            </label>
-          )}
-          {error && (
-            <div role="alert" className="ar-error">
-              {error}
-            </div>
-          )}
+            ) : (
+              <label>
+                选择包含单个 .arproj 文件夹的 ZIP 文件
+                <input type="file" ref={file} name="file" required accept=".zip" />
+              </label>
+            )}
+            {error && (
+              <div role="alert" className="ar-error">
+                {error}
+              </div>
+            )}
+          </div>
         </div>
         <footer>
-          <button className="ar-btn" type="button" onClick={close}>
+          {mode === 'new' && (
+            <div className="copy-slot">
+              <CopyDraft draft={draft} />
+            </div>
+          )}
+          <button className="ar-btn" type="button" disabled={busy || thinking} onClick={close}>
             取消
           </button>
-          <button className="ar-btn accent" disabled={busy || defaults === undefined}>
-            {busy ? '处理中…' : { new: '创建课题', open: '打开项目', import: '导入项目' }[mode]}
+          <button
+            className="ar-btn accent"
+            disabled={busy || thinking || listening || defaults === undefined}
+          >
+            {busy
+              ? '处理中…'
+              : {
+                  new: advisor ? '确认创建课题' : '创建课题',
+                  open: '打开项目',
+                  import: '导入项目',
+                }[mode]}
             <ArrowRight size={15} />
           </button>
         </footer>

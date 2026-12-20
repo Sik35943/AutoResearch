@@ -15,6 +15,12 @@ class Drain(Exception):
     """The next dispatch was declined. All previous calls have returned."""
 
 
+async def subscription_remaining(cfg, spec):
+    if spec.backend == "agy_cli":
+        return await agy_remaining(AgyCLI(**cfg.model_dump()), spec.model)
+    return await remaining_quota(CodexCLI(**cfg.model_dump()))
+
+
 def clear_step(db):
     db.execute("DELETE FROM checkpoints WHERE key IN ('inflight','next_action')")
 
@@ -57,10 +63,7 @@ class Progress:
         }.get(spec.backend, 0)
         cfg = getattr(self.ctx.config.backends, spec.backend)
         if threshold and cfg.auth_mode == "subscription":
-            if spec.backend == "agy_cli":
-                remaining = await agy_remaining(AgyCLI(**cfg.model_dump()), spec.model)
-            else:
-                remaining = await remaining_quota(CodexCLI(**cfg.model_dump()))
+            remaining = await subscription_remaining(cfg, spec)
             self.check()
             with transaction(self.db):
                 checkpoint(self.db, "quota_remaining", remaining)
