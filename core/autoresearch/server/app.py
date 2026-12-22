@@ -16,7 +16,6 @@ from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from yaml import YAMLError
 
-from ..engine.runner import request_pause
 from . import routes_advisor, routes_data, routes_engine, routes_projects, routes_system, ws
 
 
@@ -44,9 +43,9 @@ class LocalOrigin:
 async def lifespan(app):
     yield
     tasks = list(app.state.jobs.values())
-    for root, task, kind in tasks:
+    for runner, task, kind in tasks:
         if kind == "run" and not task.done():
-            request_pause(root)
+            runner.pause()
     if tasks:
         await asyncio.gather(*(task for _, task, _ in tasks), return_exceptions=True)
 

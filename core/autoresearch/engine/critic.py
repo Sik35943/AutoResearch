@@ -87,7 +87,8 @@ async def evaluate(
 ) -> dict:
     """Return card fields only. Backend errors propagate without committing any card."""
     policy = ctx.manifest.model_policy
-    author = policy.for_role(author_role)
+    result_pins = getattr(ctx, "result_pins", {})
+    author = result_pins.get(author_role, policy.for_role(author_role))
     evidence = {}
     card = {
         **candidate.model_dump(exclude={"depends_on", "repro_script", "repro_script_uri"}),
@@ -135,7 +136,7 @@ async def evaluate(
         "relevant_cards": relevant,
     }
     verdict = await _review(ctx, branch_id, review_data)
-    critic = policy.for_role("critic").model_dump()
+    critic = result_pins.get("critic", policy.for_role("critic")).model_dump()
     critic["fresh_context"] = True
     evidence["critic"] = critic
     if script := verdict.counterexample_script:
@@ -158,6 +159,8 @@ async def evaluate(
                 "counterexample": {**probe, "source": script, "request_final_verdict_only": True},
             },
         )
+        if "critic" in result_pins:
+            critic.update(result_pins["critic"].model_dump())
         if verdict.counterexample_script:
             critic.update(verdict=verdict.verdict, reason=portable_text(verdict.reason, ctx.root))
             return _reject(card, "Counterexample review unresolved")

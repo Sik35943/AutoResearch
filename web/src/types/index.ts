@@ -19,6 +19,7 @@ export interface ModelPin {
 }
 export interface Limits {
   branch_timeout_seconds: number
+  cli_timeout_mode?: 'unlimited' | 'total' | 'idle'
   max_iterations: number | null
   max_wall_hours: number | null
   codex_reserve_percent: number

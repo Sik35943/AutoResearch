@@ -1,12 +1,23 @@
 import { useEffect, useState } from 'react'
-import { Clock3, FileText, LockKeyhole, Pause, Play, RotateCcw, TriangleAlert } from 'lucide-react'
+import {
+  ArrowLeftRight,
+  Clock3,
+  FileText,
+  LockKeyhole,
+  Pause,
+  Play,
+  RotateCcw,
+  TriangleAlert,
+} from 'lucide-react'
 import type { Project, RunState } from '../types'
-import { labels } from './ProjectLauncher'
+import { labels, roles } from './ProjectLauncher'
+import ModelSwitcher from './ModelSwitcher'
 import BudgetFields, { readLimits } from './BudgetFields'
 import { api } from '../api'
 
 const reasons: Record<string, string> = {
   requested: '已按请求保存并暂停',
+  interrupted: '已手动中断，恢复时将重试未完成的调用',
   iterations: '已达到迭代上限',
   time: '已达到累计时长上限',
   budget: '已达到原运行预算',
@@ -35,14 +46,19 @@ export default function TopControlBar({
   run,
   busy,
   execute,
+  refresh,
 }: {
   project: Project
   run: RunState
   busy: boolean
   execute: (a: string) => void
+  refresh: () => void
 }) {
   const [seconds, setSeconds] = useState(0)
   const [editing, setEditing] = useState(false)
+  const [switching, setSwitching] = useState(false)
+  const [changed, setChanged] = useState('')
+  const [interrupting, setInterrupting] = useState(false)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const limits = run.limits ?? p.execution
@@ -79,6 +95,12 @@ export default function TopControlBar({
     pin = p.model_policy.default
   const stopped = run.status === 'PAUSED_ON_ERROR',
     resume = stopped || run.status === 'PAUSED'
+  const legacySynthesisError =
+    run.last_error_code === 'schema_violation' &&
+    run.last_error_message === 'Synthesis requires distinct parents'
+  useEffect(() => {
+    if (run.status !== 'PAUSING') setInterrupting(false)
+  }, [run.status])
   useEffect(() => {
     setSeconds(Math.floor(run.elapsed_seconds || 0))
     if (!active) return
@@ -97,10 +119,10 @@ export default function TopControlBar({
             {pin.backend} / {pin.model} {pin.reasoning_effort && '· ' + pin.reasoning_effort}
           </summary>
           <div>
-            <b>模型锁定 · 禁止回退</b>
+            <b>项目模型 · 仅手动切换</b>
             {Object.entries(p.model_policy.role_overrides).map(([role, override]) => (
               <p key={role}>
-                {role} ·{' '}
+                {roles[role as keyof typeof roles] ?? role} ·{' '}
                 {override
                   ? override.backend +
                     ' / ' +
@@ -117,6 +139,9 @@ export default function TopControlBar({
             </p>
           </div>
         </details>
+        <button type="button" className="ar-btn" disabled={busy} onClick={() => setSwitching(true)}>
+          <ArrowLeftRight size={14} /> 切换模型
+        </button>
         <span className="ar-status">
           <i className={'dot ' + run.status} />
           {labels[run.status]}
@@ -130,7 +155,7 @@ export default function TopControlBar({
         <div className="spacer" />
         {!active && !spent && run.status !== 'COMPLETED' && (
           <button className="ar-btn" disabled={busy} onClick={edit}>
-            额度设置
+            额度与超时
           </button>
         )}
         <button
@@ -168,9 +193,59 @@ export default function TopControlBar({
           </button>
         )}
       </div>
+      {switching && (
+        <ModelSwitcher
+          project={p}
+          run={run}
+          onClose={() => setSwitching(false)}
+          onSaved={(message) => {
+            setSwitching(false)
+            setChanged(message)
+            refresh()
+          }}
+        />
+      )}
+      {changed && (
+        <div className="ar-drain" role="status">
+          {changed}{' '}
+          <button type="button" onClick={() => setChanged('')}>
+            知道了
+          </button>
+        </div>
+      )}
       {run.status === 'PAUSING' && (
         <div className="ar-drain">
           已停止派发新任务，正在等待当前调用返回并保存。显示“已暂停”后再关闭服务。
+          <button className="ar-btn" disabled={busy} onClick={() => setInterrupting(true)}>
+            立即中断
+          </button>
+        </div>
+      )}
+      {interrupting && run.status === 'PAUSING' && (
+        <div className="ar-overlay">
+          <div className="ar-form" role="alertdialog" aria-label="中断当前研究">
+            <header>
+              <h2>中断所有在途调用？</h2>
+            </header>
+            <div className="form-body">
+              已保存的检查点会保留。尚未返回的内容可能丢失，恢复后可能需要重新调用并消耗额度。
+            </div>
+            <footer>
+              <button className="ar-btn" onClick={() => setInterrupting(false)}>
+                继续等待
+              </button>
+              <button
+                className="ar-btn accent"
+                disabled={busy}
+                onClick={() => {
+                  setInterrupting(false)
+                  execute('interrupt')
+                }}
+              >
+                确认中断
+              </button>
+            </footer>
+          </div>
         </div>
       )}
       {run.status === 'PAUSED' && (
@@ -188,13 +263,13 @@ export default function TopControlBar({
       )}
       {editing && (
         <div className="ar-overlay">
-          <form className="ar-form" onSubmit={change} role="dialog" aria-label="额度设置">
+          <form className="ar-form" onSubmit={change} role="dialog" aria-label="额度与超时">
             <header>
-              <h2>额度设置</h2>
+              <h2>额度与超时</h2>
             </header>
             <div className="form-body">
               <p>
-                已提交 {run.iteration} 步 · {time}。修改预留比例会保留检查点和模型锁定。
+                已提交 {run.iteration} 步 · {time}。保存后保留检查点和模型锁定。
               </p>
               <BudgetFields limits={limits} />
               {error && (
@@ -218,12 +293,38 @@ export default function TopControlBar({
         <div className="ar-halt">
           <TriangleAlert size={20} />
           <section>
-            <b>已在检查点暂停 · {run.last_error_code}</b>
+            <b>
+              已在检查点暂停 ·{' '}
+              {legacySynthesisError
+                ? '上次综合分支的来源不足'
+                : run.last_error_code === 'timeout'
+                  ? '调用超时'
+                  : run.last_error_code}
+            </b>
+            {legacySynthesisError && (
+              <p>
+                恢复后会重新核对分支来源。仅有一个父分支的子任务会保留为深入推导。
+                已保存的研究报告可复用。
+              </p>
+            )}
+            {run.last_error_code === 'timeout' && (
+              <p>
+                {limits.cli_timeout_mode === 'unlimited' && run.last_error_backend !== 'http_api'
+                  ? '上次调用超时。当前 CLI 已设为不限时，可直接恢复。'
+                  : '上次调用超时，可调整超时后再恢复。'}
+                未返回的调用可能需要重做。
+              </p>
+            )}
             {step && <p>待继续 {step}</p>}
             <p>
               {run.last_error_backend} / {run.last_error_model} · {run.last_error_message}
             </p>
           </section>
+          {run.last_error_code === 'timeout' && (
+            <button type="button" className="ar-btn" disabled={busy} onClick={edit}>
+              调整超时
+            </button>
+          )}
           <button
             disabled={busy}
             className="ar-btn"

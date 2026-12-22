@@ -77,6 +77,7 @@ def tree(project_id: str):
                 "codex_reserve_percent",
                 "agy_reserve_percent",
                 "branch_timeout_seconds",
+                "cli_timeout_mode",
             }
         )
         # A copied or abruptly stopped runner may have left an active marker.

@@ -36,7 +36,7 @@ from .guardrails import Budget, checkpoint, clean, get_checkpoint, halt, verify_
 from .literature import brief, survey_if_due
 from .progress import Drain, Progress, clear_step, migrate_branch
 from .prompts import Context
-from .scheduler import director_digest, match_wants, relevant_cards, select_branch
+from .scheduler import director_digest, match_wants, relevant_cards, resolve_lineage, select_branch
 
 
 def _next(db, table, prefix):
@@ -49,24 +49,36 @@ def _next(db, table, prefix):
 
 def _spawn(ctx, proposal: BranchProposal, parent=None):
     db = ctx.db
+    original = proposal
+    proposal = resolve_lineage(db, proposal, parent)
     if parent:
-        if not db.execute("SELECT 1 FROM branches WHERE id=?", (parent,)).fetchone():
-            raise ValueError("Unknown parent branch")
         i = 1
         while db.execute("SELECT 1 FROM branches WHERE id=?", (f"{parent}.{i}",)).fetchone():
             i += 1
         bid = f"{parent}.{i}"
     else:
         bid = _next(db, "branches", "B-")
-    if proposal.epistemic_move == "SYNTHESIS" and len(set(proposal.merged_from)) < 2:
-        raise ValueError("Synthesis requires distinct parents")
-    for other in proposal.merged_from:
-        if not db.execute("SELECT 1 FROM branches WHERE id=?", (other,)).fetchone():
-            raise ValueError("Unknown synthesis parent")
     node = BranchNode(
         id=bid, parent_id=parent, **proposal.model_dump(exclude={"depends_on", "parent_id"})
     )
     insert_branch(ctx.root, db, node)
+    if proposal != original:
+        emit(
+            db,
+            "BRANCH_LINEAGE_RESOLVED",
+            {
+                "parent_id": parent,
+                "original_sources": original.merged_from,
+                "merged_from": node.merged_from,
+                "epistemic_move": node.epistemic_move,
+                "message": (
+                    f"只有一个来源 {parent}，保留原任务，按深入推导执行。"
+                    if node.epistemic_move == "DEEP_DERIVATION"
+                    else "综合来源已核对：" + "、".join(node.merged_from)
+                ),
+            },
+            bid,
+        )
     if parent:
         db.execute(
             """INSERT OR IGNORE INTO branch_cards(branch_id,card_id)
@@ -404,14 +416,18 @@ async def _step(ctx, branch, budget):
         }[output.outcome]
         if output.outcome == "DEAD_END":
             emit(db, "HARVESTED", {"reason": "DEAD_END"}, bid, "harvester")
+        author = ctx.result_pins[role]
         db.execute(
             """UPDATE branches SET status=?, summary=?, updated_at=?,blocked_by_want_id=?,
+                    provenance_backend=?,provenance_model=?,
                     ucb_value=(ucb_visits*ucb_value+?)/(ucb_visits+1),ucb_visits=ucb_visits+1 WHERE id=?""",
             (
                 status,
                 summary,
                 utcnow(),
                 wants[0] if status == "HIBERNATED" else None,
+                author.backend,
+                author.model,
                 float(bool(promoted)),
                 bid,
             ),
@@ -428,10 +444,9 @@ async def _step(ctx, branch, budget):
         )
 
 
-async def _explore(ctx, budget):
-    """Refill a slot as soon as its branch finishes. All SQL commits stay on this loop."""
+async def _explore(ctx, budget, wakeup: asyncio.Event):
+    """Refill on branch completion or a capacity change. All SQL commits stay on this loop."""
     db = ctx.db
-    capacity = ctx.config.tools.max_parallel_workers
     pending_limit = ctx.manifest.execution.max_iterations
     tasks = {}
 
@@ -487,6 +502,8 @@ async def _explore(ctx, budget):
                 ctx.progress.check()
             # Reserve explicit iteration limits. Reviews wait for the current
             # writers, without stalling a fast lineage ahead of the boundary.
+            wakeup.clear()
+            capacity = ctx.config.tools.max_parallel_workers
             slots = capacity
             if pending_limit is not None:
                 slots = min(slots, pending_limit - n)
@@ -512,7 +529,7 @@ async def _explore(ctx, budget):
                     len(tasks) + len(saved),
                     pending_limit - n if pending_limit is not None else capacity,
                 )
-            while len(tasks) < slots:
+            while len(tasks) < slots and not wakeup.is_set():
                 if saved:
                     row = db.execute(
                         "SELECT * FROM branches WHERE id=? AND status='PENDING'", (saved.pop(0),)
@@ -529,14 +546,17 @@ async def _explore(ctx, budget):
                 _claim(child, branch)
                 task = asyncio.create_task(worker(child, branch), name="research-" + branch["id"])
                 tasks[task] = branch["id"]
+                task.add_done_callback(lambda _: wakeup.set())
                 # Let the worker check its gate before filling another slot.
                 await asyncio.sleep(0)
                 if any(t.done() for t in tasks) or budget.failed or budget.stop_reason:
                     break
             if not tasks:
                 raise RuntimeError("Scheduler found no eligible work")
-            finished, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            for task in finished:
+            await wakeup.wait()
+            for task in list(tasks):
+                if not task.done():
+                    continue
                 del tasks[task]
                 if not task.cancelled():
                     task.result()
@@ -579,13 +599,26 @@ class Runner:
         self.root = Path(root).resolve()
         self.backend = backend
         self.config = config or load_config()
+        self._wakeup: asyncio.Event | None = None
+        self.active_context: Context | None = None
+
+    def set_parallel_workers(self, count: int):
+        """Called on the runner's event loop. Leave in-flight branches untouched."""
+        if count != self.config.tools.max_parallel_workers:
+            self.config.tools.max_parallel_workers = count
+            if self._wakeup is not None:
+                self._wakeup.set()
 
     @contextmanager
     def session(self):
         with FileLock(resolve_uri(self.root, "capsule://.lock"), timeout=0):
             manifest = sync_capsule(self.root)
             with closing(connect(self.root)) as db:
-                yield Context(self.root, db, manifest, self.config, self.backend)
+                self.active_context = Context(self.root, db, manifest, self.config, self.backend)
+                try:
+                    yield self.active_context
+                finally:
+                    self.active_context = None
 
     def pause(self):
         return request_pause(self.root)
@@ -628,11 +661,19 @@ class Runner:
                 if not initialized:
                     await survey_if_due(ctx, budget)
                     await _initialize(ctx, budget)
-                await _explore(ctx, budget)
+                self._wakeup = asyncio.Event()
+                await _explore(ctx, budget, self._wakeup)
             except Drain as pause:
                 ctx.progress.pause(str(pause))
+            except asyncio.CancelledError:
+                # _explore has joined its workers and the CLI adapters have stopped their children.
+                if ctx.progress and state(db)["status"] == "PAUSING":
+                    ctx.progress.pause("interrupted")
+                raise
             except Exception as exc:  # noqa: BLE001 - last boundary before a durable halt
                 halt(ctx, exc, budget)
+            finally:
+                self._wakeup = None
             return state(db)
 
     async def manuscript(self):

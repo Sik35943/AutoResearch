@@ -11,7 +11,7 @@ from uuid import UUID
 from jsonschema import Draft202012Validator, ValidationError
 from pydantic import BaseModel, Field, model_validator
 
-from ..models.manifest import ModelPinSpec
+from ..models.manifest import CliTimeoutMode, ModelPinSpec
 
 
 class BackendErrorKind(StrEnum):
@@ -52,6 +52,7 @@ class AgentInvocation(BaseModel):
     output_schema: dict | None = None
     attached_images: list[Path] = Field(default_factory=list)
     timeout_seconds: int = Field(default=900, gt=0)
+    cli_timeout_mode: CliTimeoutMode = "total"
     native: bool = False
     session_id: UUID | None = None
     organize_for: Literal["explorer", "synthesizer", "director", "harvester"] | None = None

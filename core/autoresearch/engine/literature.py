@@ -175,7 +175,7 @@ def _save_batch(ctx, budget, work, sources, findings):
         "queries": queries,
         "sources": sources,
         "findings": findings,
-        "pin": ctx.manifest.model_policy.for_role("literature").model_dump(),
+        "pin": ctx.result_pins["literature"].model_dump(),
     }
     meta.update(
         number=number,

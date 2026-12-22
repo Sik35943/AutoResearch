@@ -4,6 +4,7 @@ from time import monotonic
 
 from ..storage.db import emit
 from .guardrails import clean
+from .live_activity import LiveActivity
 
 TOOLS = {
     "python_sandbox": "运行数值或符号实验",
@@ -132,6 +133,7 @@ class CallTrace:
         self.usage = None
         self.phase = None
         self.delegated = False
+        self.live = LiveActivity()
         self.start = monotonic()
         self.done = False
 
@@ -142,31 +144,33 @@ class CallTrace:
         self.usage = usage_from(event) or self.usage
         item = event.get("item") or event.get("step_update") or {}
         kind = event.get("event") or event.get("type")
-        if isinstance(item, dict):
-            kind = item.get("step_type") or item.get("type") or kind
-            if item.get("subagent_info") or kind in {"collab_tool_call", "agent_spawn"}:
-                self.delegated = True
-                kind = "collab_tool_call"
+        if not isinstance(item, dict):
+            item = {}
+        kind = str(item.get("step_type") or item.get("type") or kind).lower()
+        if item.get("subagent_info"):
+            kind = "collab_tool_call"
+        if kind in {"collab_tool_call", "agent_spawn", "sub_agent_activity"}:
+            self.delegated = True
+        detail = self.live.describe(self.ctx, event, kind, item)
         phase = {
             "init": "会话已建立",
             "thread.started": "会话已建立",
             "turn.started": "模型正在处理",
             "agent_response": "正在组织回复",
-            "agent_message": "正在组织回复",
-            "command_execution": "正在执行工作区操作",
-            "file_change": "正在整理工作区文件",
-            "web_search": "正在检索资料",
-            "tool_call": "正在使用工具",
-            "collab_tool_call": "原生子代理协作",
-            "agent_spawn": "正在派发原生子任务",
-            "mcp_tool_call": "正在调用 MCP 工具",
+            "agent_message": None if item.get("phase") == "commentary" else "正在组织回复",
             "turn.completed": "正在检查返回结果",
             "result": "正在检查返回结果",
             "response.completed": "正在检查返回结果",
-        }.get(str(kind).lower())
-        if phase and phase != self.phase:
+        }.get(kind)
+        if detail:
+            phase = detail["summary"]
+            if detail["state"] == "done":
+                phase = "已完成 · " + phase
+            elif detail["state"] == "failed":
+                phase = "操作未成功 · " + phase
+        if phase and (detail or phase != self.phase):
             self.phase = phase
-            self.record("AGENT_PROGRESS", {"phase": phase})
+            self.record("AGENT_PROGRESS", {"phase": phase, "activity": detail})
 
     def finish(self, value=None, error=None, report=None):
         if self.done:

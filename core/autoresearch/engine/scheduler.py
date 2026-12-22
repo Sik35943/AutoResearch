@@ -5,8 +5,44 @@ import re
 from sqlite3 import Connection
 
 from ..models.blackboard import BlackboardCard, WantItem
+from ..models.tree import EpistemicMove
+from ..models.verdicts import AxiomInitOutput, BranchProposal
 from ..storage.blackboard_fs import search_cards
 from ..storage.db import decode_row
+
+
+def resolve_lineage(db: Connection, proposal: BranchProposal, parent: str | None) -> BranchProposal:
+    """Use the same real sources for validation, scheduling and the rendered tree."""
+    if parent and not db.execute("SELECT 1 FROM branches WHERE id=?", (parent,)).fetchone():
+        raise ValueError(f"Unknown parent branch: {parent}")
+    sources = list(dict.fromkeys(proposal.merged_from))
+    for source in sources:
+        if not db.execute("SELECT 1 FROM branches WHERE id=?", (source,)).fetchone():
+            raise ValueError(f"Unknown synthesis parent: {source}")
+    if proposal.epistemic_move != EpistemicMove.SYNTHESIS:
+        return proposal
+    # Child proposals have an implicit tree parent, even when merged_from omits it.
+    if len(sources) < 2:
+        if not parent:
+            raise ValueError(
+                "A synthesis without a tree parent needs two distinct existing branch IDs"
+            )
+        if not sources or sources == [parent]:
+            return proposal.model_copy(
+                update={"epistemic_move": EpistemicMove.DEEP_DERIVATION, "merged_from": []}
+            )
+        sources.insert(0, parent)
+    return proposal.model_copy(update={"merged_from": sources})
+
+
+def validate_lineage(db: Connection, answer, branch_id: str | None) -> None:
+    """Check references before caching. The original proposal is retained for the commit log."""
+    for proposal in getattr(answer, "branches", []):
+        if isinstance(answer, AxiomInitOutput) and proposal.merged_from:
+            raise ValueError("Initial branches cannot cite synthesis parents")
+        resolve_lineage(db, proposal, getattr(proposal, "parent_id", None))
+    for proposal in getattr(answer, "child_branches", []):
+        resolve_lineage(db, proposal, branch_id)
 
 
 def select_branch(db: Connection) -> dict | None:

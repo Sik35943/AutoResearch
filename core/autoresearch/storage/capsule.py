@@ -14,7 +14,7 @@ import yaml
 from filelock import FileLock
 
 from ..models.common import validate_uri
-from ..models.manifest import Manifest
+from ..models.manifest import Manifest, default_cli_timeout
 from ..models.tree import BranchNode
 from .db import atomic_write, connect, emit, encode_row, stage_write, transaction
 
@@ -64,6 +64,11 @@ def to_uri(root: Path, path: Path) -> str:
 
 def manifest_bytes(manifest: Manifest) -> bytes:
     data = Manifest.model_validate(manifest.model_dump()).model_dump(mode="json")
+    # Keep the legacy schema when the mode can be inferred from the saved seconds.
+    if manifest.execution.cli_timeout_mode == default_cli_timeout(
+        manifest.execution.branch_timeout_seconds
+    ):
+        del data["execution"]["cli_timeout_mode"]
     return yaml.safe_dump(data, sort_keys=False, allow_unicode=True).encode()
 
 

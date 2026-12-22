@@ -47,7 +47,7 @@ type Props = {
   settings: () => void
   doctor: Doctor | null
 }
-const roles = {
+export const roles = {
   director: '研究指导',
   explorer: '探索',
   critic: '独立评审',
@@ -64,7 +64,7 @@ type CatalogEntry = {
   efforts: ReasoningEffort[]
 }
 
-function useBackendModels(endpoint: string, emptyMessage: string, enabled: boolean) {
+export function useBackendModels(endpoint: string, emptyMessage: string, enabled: boolean) {
   const [items, setItems] = useState<CatalogEntry[]>([])
   const [loading, setLoading] = useState(enabled)
   const [error, setError] = useState('')
@@ -91,7 +91,7 @@ function useBackendModels(endpoint: string, emptyMessage: string, enabled: boole
   return { items, loading, error, refresh: () => retry((n) => n + 1) }
 }
 
-function PinEditor({
+export function PinEditor({
   name,
   reportPin,
   initial,
@@ -227,7 +227,7 @@ function PinEditor({
           所选模型不支持 {effort}，请重新选择推理强度。
         </small>
       ) : effort === 'persistent' ? (
-        <small className="effort-note">持续推理适用于长任务。请在上方填写可验证的验收标准。</small>
+        <small className="effort-note">持续推理适用于长任务，需要可验证的验收标准。</small>
       ) : null}
       {hasCatalog && (
         <div className="pin-source">
@@ -589,7 +589,7 @@ function ProjectForm({
                         {defaults && <small>已载入本机默认配置</small>}
                       </h4>
                       {editor('')}
-                      <small>开始后锁定后端、模型与推理强度。遇到错误将暂停并保留检查点。</small>
+                      <small>运行中可手动切换模型。遇到错误会暂停并保留检查点，不自动切换。</small>
                     </div>
                     <details>
                       <summary>

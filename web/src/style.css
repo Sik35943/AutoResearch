@@ -517,6 +517,30 @@ summary:focus-visible {
   min-height: 30px;
   font-size: 12px;
 }
+.switch-dialog {
+  margin: auto;
+  border: 0;
+  border-radius: 17px;
+  padding: 0;
+  width: min(590px, 94vw);
+  max-height: 94dvh;
+  color: inherit;
+}
+.switch-dialog::backdrop {
+  background: #14193257;
+  backdrop-filter: blur(3px);
+}
+.switch-dialog .ar-form {
+  width: 100%;
+}
+.switch-dialog h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.switch-dialog .model-preferences {
+  min-inline-size: 0;
+}
 .pin-fields {
   display: grid;
   grid-template-columns: 125px minmax(0, 1fr) 118px;

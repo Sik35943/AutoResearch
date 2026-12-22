@@ -6,8 +6,9 @@ from fastapi.testclient import TestClient
 
 from autoresearch.backends.agy_cli import _extract_payload
 from autoresearch.backends.base import AgentInvocation, BackendError, parse_result
-from autoresearch.config import register_project
-from autoresearch.engine.activity import usage_from
+from autoresearch.config import MachineConfig, register_project
+from autoresearch.engine.activity import CallTrace, usage_from
+from autoresearch.engine.prompts import Context
 from autoresearch.engine.runner import Runner
 from autoresearch.server.app import create_app
 from autoresearch.storage.capsule import create_capsule
@@ -186,3 +187,84 @@ def test_legacy_unknown_usage(capsule, manifest):
             history["items"][1]["usage"] is None
             and history["items"][1]["report"] == "invalid format"
         )
+
+
+async def test_live_activity_is_public_and_scoped(capsule, manifest, monkeypatch):
+    register_project(capsule)
+    monkeypatch.setenv("OPENAI_API_KEY", "PRIVATE_KEY")
+    with closing(connect(capsule)) as db:
+        ctx = Context(capsule, db, manifest, MachineConfig())
+
+        def begin(bid):
+            seq = emit(db, "AGENT_STARTED", {"task": bid}, bid, "explorer")
+            return CallTrace(ctx, seq, "explorer", bid)
+
+        first = begin("B-001")
+        second = begin("B-002")
+
+        async def send(trace, kind, key, event="item.completed", **data):
+            await trace.stream({"type": event, "item": {"type": kind, "id": key, **data}})
+
+        await send(first, "reasoning", "1", text="PRIVATE_REASONING")
+        await send(first, "agent_message", "2", phase="commentary", text="正在核对曲线 PRIVATE_KEY")
+        await send(
+            first,
+            "command_execution",
+            "3",
+            "item.started",
+            command="python scripts/test.py --key PRIVATE_ARGUMENT",
+        )
+        await send(second, "web_search", "3", query="marine cable detection")
+        await send(
+            first,
+            "command_execution",
+            "3",
+            command="python scripts/test.py",
+            aggregated_output="PRIVATE_OUTPUT",
+            exit_code=0,
+        )
+        await send(first, "file_change", "4", changes=[{"path": "C:\\PRIVATE_PATH\\curve.md"}])
+        await send(
+            first,
+            "collab_tool_call",
+            "5",
+            tool="spawn_agent",
+            prompt="PRIVATE_PROMPT",
+            receiver_thread_ids=["PRIVATE_ID"],
+            agents_states={"PRIVATE_ID": {"status": "running", "message": "PRIVATE_CONTENT"}},
+        )
+        await send(
+            first,
+            "collab_tool_call",
+            "6",
+            tool="wait",
+            agents_states={"PRIVATE_ID": {"status": "completed"}},
+        )
+        await send(
+            second,
+            "mcp_tool_call",
+            "7",
+            tool="exa_search",
+            arguments={"key": "PRIVATE_ARG"},
+            result={"text": "PRIVATE_RESULT"},
+        )
+        await send(second, "agent_message", "8", phase="final_answer", text="PRIVATE_UNVALIDATED")
+        with TestClient(create_app()) as api:
+            path = f"/api/projects/{manifest.project_id}"
+            assert "PRIVATE_" not in api.get(path + "/events").text
+            page = api.get(path + "/activity?role=explorer").json()
+            b, a = page["items"]
+            assert a["agents"] == {"1": "已完成"}
+            assert a["commentary"].startswith("正在核对曲线")
+            assert len(a["updates"]) == 5
+            assert "test.py" in a["updates"][3]["summary"]
+            assert a["updates"][3]["state"] == "done"
+            assert "curve.md" in a["updates"][2]["summary"]
+            assert "exa_search" in b["updates"][1]["summary"]
+            assert "marine cable" in b["updates"][2]["summary"]
+            assert "marine cable" not in str(a)
+            for number in range(30):
+                await send(second, "tool_call", str(number + 50), tool="exec_command")
+            second.finish(report="checked")
+            last = api.get(path + "/activity?limit=1").json()["items"][0]
+            assert last["status"] == "done" and len(last["updates"]) == 24

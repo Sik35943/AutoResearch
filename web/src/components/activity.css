@@ -4,7 +4,6 @@
 .act-meta,
 .act-stats,
 .act-event,
-.act-stage,
 .act-stats button {
   display: flex;
   align-items: center;
@@ -29,6 +28,86 @@
 }
 .current-work span {
   font-size: 12px;
+}
+.current-phase {
+  max-width: 44%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.act-updates {
+  color: #515e79;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.live .act-updates {
+  padding: 10px 13px;
+  border-radius: 9px;
+  background: #f7f8fe;
+}
+.act-progress-head,
+.act-updates button,
+.act-update,
+.act-agents {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.act-progress-head,
+.act-updates button,
+.act-update.running {
+  color: #5146bc;
+}
+.act-progress-head,
+.act-agents {
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.act-progress-head span {
+  margin-left: auto;
+  color: #63718a;
+}
+.act-progress-head .act-quiet {
+  color: #965310;
+}
+.act-comment {
+  margin: 6px 0 9px;
+  color: #263956;
+  font-size: 13px;
+}
+.act-agents span {
+  border: 1px solid #dadff7;
+  background: white;
+  border-radius: 6px;
+  padding: 2px 7px;
+}
+.act-update {
+  padding: 3px 0;
+  align-items: flex-start;
+}
+.act-update time {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: #73809b;
+}
+.act-update svg {
+  flex: none;
+  margin-top: 3px;
+}
+.act-update.done svg {
+  color: #11785c;
+}
+.act-update.failed {
+  color: #ac3344;
+}
+.act-updates button {
+  margin-top: 5px;
+}
+.act-updates button[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.act-updates + .markdown {
+  margin-top: 8px;
 }
 .activity-pane {
   height: 100%;
@@ -140,7 +219,6 @@
 .act-call.live {
   border-color: #a5a0eb;
 }
-.act-stage,
 .act-call summary b,
 .act-stats button,
 .act-event button {
@@ -167,8 +245,7 @@
   margin: 11px 0 7px;
 }
 .act-call summary,
-.act-error,
-.act-stage {
+.act-error {
   font-size: 13px;
   line-height: 1.75;
   white-space: pre-line;

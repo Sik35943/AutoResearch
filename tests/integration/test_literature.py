@@ -1,8 +1,10 @@
 """Run through the scheduler with real SQLite/FTS and offline model/search fixtures."""
 
+import asyncio
 import json
 from contextlib import closing
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -95,6 +97,77 @@ def reply(spec, req):
     if req.role == "director":
         return INIT
     return NEXT
+
+
+@pytest.mark.parametrize("pausing", [False, True])
+async def test_switch_stuck_literature_and_resume_only_pending_call(project, pausing):
+    register_project(project)
+    m = load_manifest(project)
+    base = "/api/projects/" + m.project_id
+    started, cancelled, resumed, release = (asyncio.Event() for _ in range(4))
+    calls = []
+
+    async def respond(spec, req):
+        step = json.loads(req.prompt)["step"]
+        calls.append((step, spec.model))
+        if step != "SYNTHESIZE":
+            return reply(spec, req)
+        if spec.model == "survey-model":
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        assert spec.model == "replacement" and spec.backend == "codex_cli"
+        resumed.set()
+        await release.wait()
+        return {"findings": []}
+
+    app = create_app(backend=MockBackend(respond))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as api:
+        await api.post(base + "/run")
+        await asyncio.wait_for(started.wait(), 5)
+        if pausing:
+            await api.post(base + "/pause")
+        old = m.model_policy.model_dump(mode="json")
+        new = {
+            **old,
+            "role_overrides": {
+                "literature": {
+                    "model": "replacement",
+                    "backend": "codex_cli",
+                    "reasoning_effort": "high",
+                }
+            },
+        }
+        result = await api.put(
+            base + "/model-policy", json={"expected": old, "policy": new, "restart": True}
+        )
+        assert result.status_code == 200, result.text
+        _, task, _ = app.state.jobs[m.project_id]
+        try:
+            await asyncio.wait_for(resumed.wait(), 5)
+            assert cancelled.is_set()
+        finally:
+            release.set()
+            await asyncio.wait_for(task, 6)
+    assert calls == [
+        ("PLAN", "survey-model"),
+        ("SYNTHESIZE", "survey-model"),
+        ("SYNTHESIZE", "replacement"),
+        ("AXIOM_INIT", "default-model"),
+        ("EXPLORE", "default-model"),
+    ]
+    with closing(connect(project)) as db:
+        assert (
+            db.execute(
+                "SELECT count(*) FROM events WHERE event_type='LITERATURE_SEARCHED'"
+            ).fetchone()[0]
+            == 2
+        )
+        assert get_checkpoint(db, "literature_batch_00000001")["pin"]["model"] == "replacement"
 
 
 async def test_local_only_provenance_and_portability(project, monkeypatch, tmp_path):

@@ -7,6 +7,7 @@ import {
   Cpu,
   Download,
   ExternalLink,
+  GitFork,
   HardDrive,
   LoaderCircle,
   RefreshCw,
@@ -247,6 +248,45 @@ function BackendSettings({ config }: { config: Config }) {
   )
 }
 
+function ParallelSettings({ config }: { config: Config }) {
+  const [workers, setWorkers] = useState(String(config.tools.max_parallel_workers))
+  return (
+    <>
+      <h3>每个项目的并发分支上限</h3>
+      <div className="ar-parallel-options">
+        <input
+          aria-label="并发分支上限"
+          aria-describedby="ar-parallel-help"
+          name="max_parallel_workers"
+          type="number"
+          min={1}
+          max={128}
+          step={1}
+          required
+          value={workers}
+          onChange={(e) => setWorkers(e.target.value)}
+        />
+        {[1, 2, 4, 8].map((count) => (
+          <button
+            className="ar-btn"
+            key={count}
+            type="button"
+            aria-pressed={Number(workers) === count}
+            onClick={() => setWorkers(String(count))}
+          >
+            {count}
+          </button>
+        ))}
+      </div>
+      <p id="ar-parallel-help">可输入 1–128 的整数。并发越高，模型额度可能消耗得越快。</p>
+      <p>
+        保存后立即应用到本工作台运行中的每个项目。调高时，待执行的分支可立即补位。
+        调低时，已开始的分支会完成当前步骤，空出名额后再启动新分支。
+      </p>
+    </>
+  )
+}
+
 function StorageSettings({ config }: { config: Config }) {
   const [sandbox, setSandbox] = useState(config.tools.sandbox_mode)
   return (
@@ -373,7 +413,7 @@ export default function SettingsModal({ doctor, onClose, onSaved }: Props) {
           exa_api_key_env: get('exaEnv'),
           sandbox_mode: get('sandbox'),
           docker_image: get('image') || config.tools.docker_image,
-          max_parallel_workers: config.tools.max_parallel_workers,
+          max_parallel_workers: Number(get('max_parallel_workers')),
         },
       })
       await api<Config>('/api/system/config', { method: 'PUT', body })
@@ -422,6 +462,14 @@ export default function SettingsModal({ doctor, onClose, onSaved }: Props) {
             <Terminal size={16} />
             后端与检索
           </button>
+          <button
+            type="button"
+            aria-pressed={tab === 'parallel'}
+            onClick={() => setTab('parallel')}
+          >
+            <GitFork size={16} />
+            分支并发
+          </button>
           <button type="button" aria-pressed={tab === 'storage'} onClick={() => setTab('storage')}>
             <HardDrive size={16} />
             存储与沙箱
@@ -443,6 +491,9 @@ export default function SettingsModal({ doctor, onClose, onSaved }: Props) {
             <>
               <div hidden={tab !== 'model'} onInvalid={() => setTab('model')}>
                 <BackendSettings config={config} />
+              </div>
+              <div hidden={tab !== 'parallel'} onInvalid={() => setTab('parallel')}>
+                <ParallelSettings config={config} />
               </div>
               <div hidden={tab !== 'storage'} onInvalid={() => setTab('storage')}>
                 <StorageSettings config={config} />

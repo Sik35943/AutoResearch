@@ -13,7 +13,6 @@ from filelock import FileLock
 from ..backends.base import AgentInvocation, BackendError, BackendErrorKind, session_from
 from ..backends.registry import invoke_pinned
 from ..config import config_path
-from ..models.verdicts import AxiomInitOutput
 from ..storage.blobs import put_blob
 from ..storage.capsule import resolve_uri, to_uri
 from ..storage.db import atomic_write, emit, stage_write, transaction
@@ -21,6 +20,7 @@ from ..tools.registry import ToolCall, allowed_tools, use_tool
 from .activity import CallTrace, assignment, usage_from
 from .guardrails import checkpoint, clean, get_checkpoint
 from .progress import Progress
+from .scheduler import validate_lineage
 
 NATIVE_ROLES = {"explorer", "synthesizer", "director", "harvester", "manuscript"}
 RESEARCHERS = {"explorer", "synthesizer"}
@@ -28,6 +28,10 @@ RESEARCHERS = {"explorer", "synthesizer"}
 FREE_FORM = """Work as a native research agent. Your final response is a self-contained research report in ordinary
 Markdown, in the user's language. No response schema is required. Choose methods and presentation freely.
 Use your native CLI tools when available, including shell, search, Git inspection, code and MCP.
+If your CLI supports public commentary, briefly report the current task and concrete milestones
+in the user's language when changing activities. When delegating, explain each delegate's task
+in a public update. Keep updates separate from the final report.
+Never include private reasoning, prompts, commands, credentials or raw tool output in updates.
 You may delegate independent subtasks to native subagents if available with the same model, effort
 and sandbox. Wait for their results before reporting. Do not switch provider, credentials, model or effort.
 Stay inside this assignment. Never change project state, the Blackboard, host settings or permissions.
@@ -53,19 +57,27 @@ is the main outcome; preserve children alongside a candidate when both were prop
 For initial planning preserve 2–4 distinct proposed roots with different niche tags. For a director review
 set parent_id to the specified existing parent for deeper work, or null for independent roots;
 use only existing branch IDs in prune and merged_from. For harvesting return only defensible byproducts.
+Use DEEP_DERIVATION with merged_from=[] for a follow-up on the current branch alone.
+Reserve SYNTHESIS for combining at least two distinct existing branches. Include both IDs in
+merged_from. Do not infer sources from topic labels, card IDs or proposed future branches.
 Return exactly one valid JSON object for the given schema. No explanations outside the object."""
 
 
-def enabled(ctx, role):
+def enabled(ctx, role, branch_id=None):
     if role not in NATIVE_ROLES:
         return False
+    step = ctx.progress.step if ctx.progress else None
+    if step:
+        saved = step.get("research", {}).get(f"{role}/{branch_id or 'root'}", {})
+        if saved.get("report_uri"):
+            # Finish organizing an archived CLI report even after switching to HTTP.
+            return True
     pin = ctx.manifest.model_policy.for_role(role)
     if pin.backend not in {"codex_cli", "agy_cli"}:
         return False
     # Injected adapters must explicitly implement the native session contract.
     if ctx.backend is not None and not getattr(ctx.backend, "supports_native", False):
         return False
-    step = ctx.progress.step if ctx.progress else None
     # A checkpoint written by the old structured executor must finish on that protocol.
     return not (step and step.get("calls") and "research" not in step)
 
@@ -106,6 +118,7 @@ def _session(ctx, bid, pin):
 
 def validate_extraction(ctx, answer, material):
     """Reject invalid references before saving the organizer's checkpoint."""
+    validate_lineage(ctx.db, answer, material.get("current_branch_id"))
     scripts = {
         entry["uri"]
         for entry in material["files"]
@@ -129,18 +142,6 @@ def validate_extraction(ctx, answer, material):
             if not row or (candidate.tier == "L2" and row[0] != "L2"):
                 raise ValueError("Unsupported card dependency")
     for proposal in [*getattr(answer, "branches", []), *getattr(answer, "child_branches", [])]:
-        if (parent := getattr(proposal, "parent_id", None)) and not ctx.db.execute(
-            "SELECT 1 FROM branches WHERE id=?", (parent,)
-        ).fetchone():
-            raise ValueError("Unknown parent branch")
-        if proposal.epistemic_move == "SYNTHESIS" and len(set(proposal.merged_from)) < 2:
-            raise ValueError("Synthesis requires distinct parents")
-        for key in proposal.merged_from:
-            if (
-                isinstance(answer, AxiomInitOutput)
-                or not ctx.db.execute("SELECT 1 FROM branches WHERE id=?", (key,)).fetchone()
-            ):
-                raise ValueError("Unknown synthesis parent")
         for key in proposal.depends_on:
             if not ctx.db.execute("SELECT 1 FROM blackboard_cards WHERE id=?", (key,)).fetchone():
                 raise ValueError("Unknown card dependency")
@@ -278,7 +279,8 @@ def _organizer_input(ctx, record, work, role, data):
 
 
 async def _research(ctx, role, data, work, bid, record, instructions):
-    pin = ctx.manifest.model_policy.for_role(role)
+    policy = ctx.manifest.model_policy
+    pin = policy.for_role(role)
     progress = ctx.progress or Progress(ctx, None)
     persistent = role in RESEARCHERS
     sid, moved = _session(ctx, bid, pin) if persistent else (None, False)
@@ -335,6 +337,7 @@ async def _research(ctx, role, data, work, bid, record, instructions):
             prompt=json.dumps({**data, "tool_results": record["results"][-8:]}, ensure_ascii=False),
             sandbox_mode="workspace-write" if persistent or role == "manuscript" else "read-only",
             timeout_seconds=ctx.manifest.execution.branch_timeout_seconds,
+            cli_timeout_mode=ctx.manifest.execution.cli_timeout_mode,
         )
         task = assignment(role, data, len(record["results"]))
         if persistent:
@@ -380,9 +383,7 @@ async def _research(ctx, role, data, work, bid, record, instructions):
             await trace.stream(event)
 
         try:
-            result = await invoke_pinned(
-                ctx.manifest.model_policy, req, ctx.config, ctx.backend, stream
-            )
+            result = await invoke_pinned(policy, req, ctx.config, ctx.backend, stream)
             for event in result.events_log:
                 trace.usage = usage_from(event) or trace.usage
                 if persistent:
@@ -419,6 +420,7 @@ async def _research(ctx, role, data, work, bid, record, instructions):
                     bid,
                     role,
                 )
+            record["pin"] = pin.model_dump(mode="json")
             _archive(ctx, role, bid, record, trace, text)
             return text
         except Exception as exc:
@@ -438,6 +440,8 @@ async def execute(ctx, role, data, schema, work, bid, instructions):
     record = records.setdefault(key, {"results": []})
     if not record.get("report_uri"):
         await _research(ctx, role, data, work, bid, record, instructions)
+    else:
+        ctx.restore_pin(role, record)
     if "files" not in record:
         _save_files(ctx, role, bid, work, record)
     if role in RESEARCHERS:

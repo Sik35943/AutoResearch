@@ -6,6 +6,7 @@ from ..engine.activity import assignment, public_report, usage_summary
 from ..storage.db import decode_row
 
 MILESTONES = {
+    "MODEL_POLICY_CHANGED": "已手动切换模型",
     "BRANCH_SAVED": "已保存分支检查点",
     "LITERATURE_SEARCHED": "已检索文献",
     "LITERATURE_UPDATED": "文献调研已归档",
@@ -23,6 +24,7 @@ MILESTONES = {
     "MANUSCRIPT_READY": "论文草稿已保存",
     "WANT_CREATED": "已登记待解决的问题",
     "BRANCH_CREATED": "已建立探索分支",
+    "BRANCH_LINEAGE_RESOLVED": "已核对分支来源",
     "STEP_COMMITTED": "分支步骤已提交",
     "TASK_FAILED": "任务未能启动",
 }
@@ -34,6 +36,33 @@ def _milestone(event):
     text = (
         info.get("message") or info.get("title") or info.get("card_id") or info.get("want_id") or ""
     )
+    if kind == "MODEL_POLICY_CHANGED":
+        names = {
+            "director": "研究指导",
+            "explorer": "探索",
+            "critic": "评审",
+            "harvester": "成果回收",
+            "synthesizer": "综合",
+            "manuscript": "论文写作",
+            "literature": "文献调研",
+        }
+        previous, current = info["previous"], info["policy"]
+
+        def label(pin):
+            return " / ".join(
+                filter(None, [pin["backend"], pin["model"], pin.get("reasoning_effort")])
+            )
+
+        edits = []
+        if previous["default"] != current["default"]:
+            edits.append(f"项目默认 {label(previous['default'])} → {label(current['default'])}")
+        for role, pin in current["role_overrides"].items():
+            old = previous["role_overrides"].get(role)
+            if pin != old:
+                edits.append(
+                    f"{names.get(role, role)} {label(old or previous['default'])} → {label(pin) if pin else '继承默认'}"
+                )
+        text = "，".join(edits) + (" · 中断后续跑" if info["restart"] else "")
     if kind == "STEP_COMMITTED":
         text = f"第 {info.get('iteration', '')} 步"
     if kind == "LITERATURE_SEARCHED":
@@ -45,6 +74,7 @@ def _milestone(event):
             "quota_reserve": "剩余额度达到预留线",
             "quota_unknown": "无法读取额度",
             "requested": "手动收尾",
+            "interrupted": "已手动中断在途调用",
             "no_pending_branches": "暂无待执行分支",
             "iterations": "已达到迭代上限",
             "time": "已达到时长上限",
@@ -69,10 +99,23 @@ def history(db, manifest, limit, before, role):
         query += " AND actor_role=?"
         args.append(role)
     rows = db.execute(query + " ORDER BY seq DESC LIMIT ?", (*args, limit + 1)).fetchall()
+    page = rows[:limit]
+    pinned = []
+    if not before and len(rows) > limit:
+        # A slow sibling can be older than an entire page of fast branch milestones.
+        pinned = db.execute(
+            """SELECT * FROM events WHERE seq < ? AND seq IN (
+               SELECT (SELECT seq FROM events WHERE branch_id=b.id AND event_type='AGENT_STARTED'
+                       ORDER BY seq DESC LIMIT 1)
+               FROM branches b WHERE b.status='ACTIVE') ORDER BY seq DESC""",
+            (page[-1]["seq"],),
+        ).fetchall()
     calls = {}
     entries = []
-    for row in rows[:limit]:
+    for row in [*page, *pinned]:
         event = decode_row(row)
+        if role and event["actor_role"] != role:
+            continue
         if event["event_type"] != "AGENT_STARTED":
             entries.append(_milestone(event))
             continue
@@ -101,6 +144,9 @@ def history(db, manifest, limit, before, role):
             "effort": info.get("reasoning_effort"),
             "status": "active",
             "phase": "等待模型返回",
+            "updates": [],
+            "agents": {},
+            "last_update": event["timestamp"],
             "usage": None,
             "report": "",
             "error": False,
@@ -141,6 +187,22 @@ def history(db, manifest, limit, before, role):
                 continue
             if kind == "AGENT_PROGRESS":
                 current["phase"] = info["phase"]
+                current["last_update"] = event["timestamp"]
+                updates = current["updates"]
+                activity = info.get("activity")
+                if activity:
+                    for number, status in activity["agents"].items():
+                        if status != "已关联" or number not in current["agents"]:
+                            current["agents"][number] = status
+                    if activity["kind"] == "agent_message":
+                        current["commentary"] = activity["summary"]
+                    updates[:] = [u for u in updates if u.get("step") != activity["step"]]
+                else:
+                    activity = {"summary": info["phase"], "state": "note", "kind": "phase"}
+                updates.insert(
+                    0, {**activity, "seq": event["seq"], "timestamp": event["timestamp"]}
+                )
+                del updates[24:]
                 continue
             if kind == "AGENT_CHECKPOINT":
                 current["status"] = "done"
@@ -166,7 +228,8 @@ def history(db, manifest, limit, before, role):
             )
             opened.pop(bid)
     return {
-        "items": entries,
-        "before": entries[-1]["seq"] if len(rows) > limit else None,
+        "items": entries[:limit],
+        "active": [call for call in entries[limit:] if call["status"] == "active"],
+        "before": page[-1]["seq"] if len(rows) > limit else None,
         "usage": usage_summary(db),
     }

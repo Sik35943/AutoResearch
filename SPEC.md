@@ -22,7 +22,7 @@ AutoResearch is an open-source, cross-platform, unattended autonomous research s
 
 3. **Strict Model Pinning & Fail-Fast Atomic Halt (Zero Silent Fallback)**
    - Every project (and optionally each agent role) MUST pin an exact `(backend, model, reasoning_effort)` tuple.
-   - **FORBIDDEN**: Never automatically fall back, downgrade, or switch models when rate-limited, quota-exhausted, or encountering an error. Mid-run model switching degrades deep reasoning consistency.
+   - **FORBIDDEN**: Never automatically fall back, downgrade, or switch models when rate-limited, quota-exhausted, or encountering an error. An explicit user change through the project model-policy endpoint updates the manifest and checkpoint together and records the change in the event log. Running calls retain their original pins unless the user explicitly interrupts and resumes the project.
    - **Required Behavior on Error / Rate Limit / Quota Exhaustion**:
      1. Discard or mark the in-flight uncommitted step as `INTERRUPTED` (**NEVER write partial or unverified output to the Blackboard**).
      2. Atomically record a `RUN_HALTED_ON_ERROR` event with exact error details, exit code, stderr excerpt, and pinned model ID into `state.sqlite`.

@@ -158,6 +158,35 @@ async def test_codex_timeout(fake_cli, manifest, request_data):
     assert exc.value.kind == BackendErrorKind.TIMEOUT
 
 
+@pytest.mark.parametrize("mode", ["unlimited", "idle"])
+async def test_cli_can_outlive_original_deadline(fake_cli, manifest, request_data, mode):
+    fake_cli("""
+for i in range(4):
+    time.sleep(.35)
+    if 'idle' in prompt:
+        print(json.dumps({'type':'item.completed','item':{'type':'tool_call','tool':'search'}}),flush=True)
+Path(args[args.index('-o') + 1]).write_text('{"ok":true}', encoding='utf8')
+""")
+    request_data.prompt = mode
+    request_data.timeout_seconds = 1
+    request_data.cli_timeout_mode = mode
+    result = await CodexCLI().invoke(manifest.model_policy.default, request_data)
+    assert result.structured_json == {"ok": True}
+
+
+async def test_idle_timeout_ignores_noise(fake_cli, manifest, request_data):
+    fake_cli("""
+for i in range(16):
+    print('{"type":"heartbeat"}',flush=True)
+    time.sleep(.15)
+""")
+    request_data.timeout_seconds = 1
+    request_data.cli_timeout_mode = "idle"
+    with pytest.raises(BackendError, match="idle timeout") as exc:
+        await CodexCLI().invoke(manifest.model_policy.default, request_data)
+    assert exc.value.kind == BackendErrorKind.TIMEOUT
+
+
 @pytest.mark.parametrize("invalid", ["not valid JSON", "{}", '{"ok":"string"}'])
 async def test_codex_invalid_structured_output(fake_cli, manifest, request_data, invalid):
     fake_cli(f"Path(args[args.index('-o') + 1]).write_text({invalid!r})")

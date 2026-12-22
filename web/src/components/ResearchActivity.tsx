@@ -1,5 +1,14 @@
 import { useEffect, useState } from 'react'
-import { Activity, ChevronDown, GitBranch, LoaderCircle, MessagesSquare } from 'lucide-react'
+import {
+  Activity,
+  Check,
+  ChevronDown,
+  CircleAlert,
+  Dot,
+  GitBranch,
+  LoaderCircle,
+  MessagesSquare,
+} from 'lucide-react'
 import type { Project, TokenUsage } from '../types'
 import { api } from '../api'
 import Markdown from './Markdown'
@@ -15,7 +24,19 @@ const roles: Record<string, string> = {
   synthesizer: '综合',
   manuscript: '论文写作',
 }
+type Update = {
+  seq: number
+  timestamp: string
+  state: 'running' | 'done' | 'failed' | 'note'
+  summary: string
+  kind: string
+  agents?: Record<string, string>
+}
 type Entry = {
+  updates?: Update[]
+  agents?: Record<string, string>
+  commentary?: string
+  last_update?: string
   delegated?: boolean
   briefs?: { id: string; title: string; summary: string }[]
   kind: 'call' | 'milestone'
@@ -34,7 +55,13 @@ type Entry = {
   error: boolean
   usage?: { total: number; input: number | null; output: number | null } | null
 }
-export type ActivityPage = { items: Entry[]; before: number | null; usage: TokenUsage }
+export type ActivityPage = {
+  items: Entry[]
+  active?: Entry[]
+  before: number | null
+  usage: TokenUsage
+}
+const pageItems = (page?: ActivityPage) => [...(page?.items ?? []), ...(page?.active ?? [])]
 const format = (n: number) => n.toLocaleString('zh-CN')
 const stamp = (date: string) =>
   new Date(date).toLocaleString('zh-CN', {
@@ -69,27 +96,121 @@ function Duration({ item }: { item: Entry }) {
     </span>
   )
 }
+function LastUpdate({ item }: { item: Entry }) {
+  const [now, tick] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => tick(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  const age = Math.max(0, Math.floor((now - Date.parse(item.last_update || item.timestamp)) / 1000))
+  return (
+    <span className={age >= 300 ? 'act-quiet' : ''}>
+      {age >= 300
+        ? Math.floor(age / 60) + ' 分钟没有公开更新，任务可能仍在运行'
+        : age < 3
+          ? '刚刚更新'
+          : (age < 60 ? age + ' 秒' : Math.floor(age / 60) + ' 分钟') + '前更新'}
+    </span>
+  )
+}
+
+function LiveUpdates({ item, active }: { item: Entry; active: boolean }) {
+  const [expanded, setExpanded] = useState(false)
+  const updates = item.updates ?? []
+  const agents = Object.entries(item.agents ?? {})
+  if (!active && !updates.length) return null
+  const rows =
+    active && item.commentary
+      ? updates.filter((u) => u.kind !== 'agent_message' || u.summary !== item.commentary)
+      : updates
+  const visible = expanded ? rows : active ? rows.slice(0, 3) : []
+  return (
+    <div className="act-updates">
+      {active && (
+        <div className="act-progress-head">
+          <LoaderCircle size={14} className="animate-spin" />
+          <b>{updates.length ? '实时动态' : item.phase}</b>
+          <LastUpdate item={item} />
+        </div>
+      )}
+      {active && item.commentary && <p className="act-comment">{item.commentary}</p>}
+      {agents.length > 0 && (active || expanded) && (
+        <div className="act-agents">
+          {agents.map(([id, status]) => (
+            <span key={id}>
+              子代理 {id} · {status}
+            </span>
+          ))}
+        </div>
+      )}
+      {visible.map((u) => {
+        const live = active && u.seq === updates[0]?.seq && u.state === 'running'
+        const Icon = live
+          ? LoaderCircle
+          : u.state === 'done'
+            ? Check
+            : u.state === 'failed'
+              ? CircleAlert
+              : Dot
+        return (
+          <div
+            key={u.seq}
+            className={
+              'act-update ' + (live ? 'running' : u.state === 'running' ? 'past' : u.state)
+            }
+          >
+            <time title={stamp(u.timestamp)}>{stamp(u.timestamp).slice(-8)}</time>
+            <Icon size={14} className={live ? 'animate-spin' : ''} />
+            <span>
+              {u.state === 'failed'
+                ? '未成功 · '
+                : u.state === 'running' && !live
+                  ? '已开始 · '
+                  : ''}
+              {u.summary}
+              {Object.keys(u.agents ?? {}).map((id) => ' · 子代理 ' + id)}
+            </span>
+          </div>
+        )
+      })}
+      {rows.length > (active ? 3 : 0) && (
+        <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          <ChevronDown size={14} />
+          {expanded ? '收起记录' : '查看最近 ' + rows.length + ' 条记录'}
+        </button>
+      )}
+    </div>
+  )
+}
+
 export function CurrentWork({
   page,
   open,
   running,
 }: {
   page?: ActivityPage
-  open: () => void
+  open: (seq: number) => void
   running: boolean
 }) {
-  const items = page?.items.filter((e) => e.kind === 'call' && e.status === 'active')
+  const items = pageItems(page).filter((e) => e.kind === 'call' && e.status === 'active')
   if (!items?.length || !running) return null
   return (
     <div className="concurrent-work">
       {items.map((item) => (
-        <button type="button" className="current-work" key={item.seq} onClick={open}>
+        <button
+          type="button"
+          className="current-work"
+          key={item.seq}
+          onClick={() => open(item.seq)}
+        >
           <LoaderCircle className="animate-spin" size={15} />
           <b>{roles[item.role!] || item.role}</b>
           {item.branch_id && <code>{item.branch_id}</code>}
           <span>{item.model}</span>
           <strong>{item.task}</strong>
-          <span>{item.phase}</span>
+          <span className="current-phase" title={item.phase}>
+            {item.phase}
+          </span>
           <Duration item={item} />
         </button>
       ))}
@@ -137,7 +258,10 @@ function Timeline({
     setErr('')
     try {
       const page = await api<ActivityPage>(url + '&before=' + before)
-      setOlder((old) => [...(latest?.items ?? []), ...old, ...page.items])
+      // Active calls are kept current by the first page, including pinned siblings.
+      setOlder((old) =>
+        [...(latest?.items ?? []), ...old, ...page.items].filter((row) => row.status !== 'active'),
+      )
       setCursor(page.before)
     } catch (e) {
       setErr(String(e))
@@ -146,8 +270,8 @@ function Timeline({
     }
   }
   const entries = Array.from(
-    new Map([...older, ...(latest?.items ?? [])].map((row) => [row.seq, row])).values(),
-  ).sort((a, b) => b.seq - a.seq)
+    new Map([...older, ...pageItems(latest)].map((row) => [row.seq, row])).values(),
+  ).sort((a, b) => Number(b.status === 'active') - Number(a.status === 'active') || b.seq - a.seq)
   return (
     <>
       {!latest && !err && <p>正在读取项目历史…</p>}
@@ -180,6 +304,7 @@ function Timeline({
                 : '已中断'
           return (
             <article
+              id={'activity-' + item.seq}
               className={'act-call ' + (active ? 'live' : item.error ? 'failed' : '')}
               key={item.seq}
             >
@@ -208,12 +333,7 @@ function Timeline({
               {item.error && !item.report && (
                 <p className="act-error">本次调用未返回可用的完整结果。请查看对应的暂停记录。</p>
               )}
-              {active && (
-                <p className="act-stage">
-                  <LoaderCircle size={14} className="animate-spin" />
-                  {item.phase}
-                </p>
-              )}
+              <LiveUpdates item={item} active={active} />
               {item.report &&
                 (item.error ? (
                   <p className="act-error">{item.report}</p>
@@ -263,12 +383,14 @@ function Timeline({
 }
 
 export default function ResearchActivity({
+  focus,
   project,
   page,
   revision,
   select,
   running,
 }: {
+  focus?: number
   project: Project
   page?: ActivityPage
   revision: number
@@ -276,6 +398,9 @@ export default function ResearchActivity({
   running: boolean
 }) {
   const [filter, setFilter] = useState('')
+  useEffect(() => {
+    if (focus) document.getElementById('activity-' + focus)?.scrollIntoView({ block: 'nearest' })
+  }, [focus])
   const u = page?.usage ?? project.usage
   return (
     <div className="activity-pane">
@@ -318,7 +443,7 @@ export default function ResearchActivity({
           </details>
         </div>
         <p className="act-caption">
-          最新在前 · 只记录实际发生的调用和公开回复。研究指导在阶段复审时查看分支汇总。
+          进行中的调用置顶 · 动态来自后端公开事件。没有新消息时，工具或模型可能仍在运行。
         </p>
         <Timeline
           key={filter}

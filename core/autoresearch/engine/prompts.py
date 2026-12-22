@@ -1,7 +1,7 @@
 """One invocation is one isolated session. Agents decide what to explore."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from sqlite3 import Connection
 
@@ -10,13 +10,14 @@ from pydantic import BaseModel, ValidationError
 from ..backends.base import AgentBackend, AgentInvocation, BackendError, BackendErrorKind
 from ..backends.registry import invoke_pinned
 from ..config import MachineConfig
-from ..models.manifest import Manifest
+from ..models.manifest import Manifest, ModelPinSpec, ModelPolicy
 from ..storage.db import emit
 from ..tools.registry import ToolCall, allowed_tools, use_tool
 from . import native
 from .activity import CallTrace, assignment, usage_from
-from .guardrails import clean
+from .guardrails import clean, get_checkpoint
 from .progress import Progress
+from .scheduler import validate_lineage
 
 PROMPTS = {
     "literature": """You are the project's independent literature researcher. Use the user's language for notes.
@@ -98,6 +99,16 @@ class Context:
     backend: AgentBackend | None = None
     role: str = "director"
     progress: Progress | None = None
+    # A branch's results may outlive the policy under which they were produced.
+    # init=False gives each parallel context its own attribution map on replace().
+    result_pins: dict[str, ModelPinSpec] = field(default_factory=dict, init=False)
+    invocation_pin: ModelPinSpec | None = field(default=None, init=False)
+
+    def restore_pin(self, role, record):
+        if record.get("pin"):
+            self.result_pins[role] = ModelPinSpec.model_validate(record["pin"])
+        elif role != "organizer" and (old := get_checkpoint(self.db, "original_policy")):
+            self.result_pins[role] = ModelPolicy.model_validate(old).for_role(role)
 
     async def ask(
         self,
@@ -110,8 +121,11 @@ class Context:
         organize_for: str | None = None,
     ):
         self.role = organize_for or role
-        spec = self.manifest.model_policy.for_role(self.role)
-        if native.enabled(self, role):
+        policy = self.manifest.model_policy
+        spec = policy.for_role(self.role)
+        self.invocation_pin = spec
+        self.result_pins[role] = spec
+        if native.enabled(self, role, branch_id):
             return await native.execute(self, role, data, schema, workdir, branch_id, PROMPTS[role])
         execution = self.manifest.execution
         tools = (
@@ -138,7 +152,17 @@ Available tools: """
         progress = self.progress
         record = progress.call(role, branch_id, schema, data) if progress else {"history": []}
         if "answer" in record:
+            self.restore_pin(role, record)
             return schema.model_validate(record["answer"])
+        if organize_for in ("explorer", "synthesizer", "director"):
+            # Supply IDs only to the editor, without changing the saved report's cache key.
+            data = {
+                **data,
+                "current_branch_id": branch_id,
+                "existing_branch_ids": [
+                    row[0] for row in self.db.execute("SELECT id FROM branches ORDER BY id")
+                ],
+            }
         history = record["history"]
 
         for _ in range(len(history), 12):
@@ -150,6 +174,7 @@ Available tools: """
                 prompt=json.dumps({**data, "tool_results": history}, ensure_ascii=False),
                 workdir=workdir,
                 timeout_seconds=execution.branch_timeout_seconds,
+                cli_timeout_mode=execution.cli_timeout_mode,
                 sandbox_mode="workspace-write"
                 if role in {"explorer", "synthesizer", "manuscript"}
                 else "read-only",
@@ -176,7 +201,7 @@ Available tools: """
                 trace = CallTrace(self, call_id, role, branch_id)
                 try:
                     result = await invoke_pinned(
-                        self.manifest.model_policy, req, self.config, self.backend, trace.stream
+                        policy, req, self.config, self.backend, trace.stream
                     )
                 except BackendError as exc:
                     trace.finish(error=exc.kind.value)
@@ -198,9 +223,12 @@ Available tools: """
                         validate_reply(answer, data)
                     if organize_for:
                         native.validate_extraction(self, answer, data)
+                    else:
+                        validate_lineage(self.db, answer, branch_id)
                     if trace:
                         trace.finish(answer.model_dump(mode="json"))
                     if progress:
+                        record["pin"] = spec.model_dump(mode="json")
                         record["answer"] = answer.model_dump(mode="json")
                         progress.save(role, branch_id, record)
                     return answer

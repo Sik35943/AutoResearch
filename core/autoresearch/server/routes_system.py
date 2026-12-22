@@ -3,7 +3,7 @@
 import asyncio
 from typing import Literal
 
-from fastapi import APIRouter, Header, HTTPException, Response
+from fastapi import APIRouter, Header, HTTPException, Request, Response
 from filelock import FileLock
 from pydantic import StrictBool
 
@@ -12,7 +12,13 @@ from ..backends.agy_cli import AgyCLI
 from ..backends.agy_models import AgyModel, list_agy_models
 from ..backends.agy_quota import read_groups
 from ..backends.codex_cli import CodexCLI
-from ..backends.codex_models import CatalogError, CodexModel, list_codex_models, remaining_quota
+from ..backends.codex_models import (
+    CatalogError,
+    CodexModel,
+    codex_quota_details,
+    list_codex_models,
+    remaining_quota,
+)
 from ..models.common import Record
 from ..models.manifest import ModelPolicy
 from ..storage.db import atomic_write
@@ -66,6 +72,20 @@ async def quota(response: Response):
         "Antigravity · Gemini": agy.get("gemini"),
         "Antigravity · Claude / GPT": agy.get("3p"),
     }
+
+
+@router.get("/subscription")
+async def subscription(response: Response, backend: Literal["codex_cli", "agy_cli"]):
+    """Read one header badge independently of other providers and dispatch checks."""
+    response.headers["Cache-Control"] = "no-store"
+    settings = getattr(config.load_config().backends, backend)
+    if settings.auth_mode != "subscription":
+        return {"subscription": False}
+    if backend == "codex_cli":
+        details = await codex_quota_details(CodexCLI(**settings.model_dump()))
+        return {"subscription": True, **details}
+    groups = await read_groups(AgyCLI(**settings.model_dump()))
+    return {"subscription": True, "groups": groups}
 
 
 @router.get("/codex/models")
@@ -123,12 +143,22 @@ def preferences() -> config.MachineConfig:
     return config.load_config()
 
 
-@router.put("/config")
-def update_preferences(settings: config.MachineConfig) -> config.MachineConfig:
+def _save_preferences(settings: config.MachineConfig):
     # Preserve projects opened concurrently while the settings modal was visible.
     # Only the create/open/import endpoints may register a filesystem location.
     path = config.config_path()
     with FileLock(str(path) + ".lock"):
         settings.recent_projects = config.load_config(path).recent_projects
         config._write(settings, path)
+
+
+@router.put("/config")
+async def update_preferences(
+    settings: config.MachineConfig, request: Request
+) -> config.MachineConfig:
+    await asyncio.to_thread(_save_preferences, settings)
+    # Notify on the server loop, keeping the other settings fixed for each run.
+    for runner, task, kind in getattr(request.app.state, "jobs", {}).values():
+        if kind == "run" and not task.done():
+            runner.set_parallel_workers(settings.tools.max_parallel_workers)
     return settings

@@ -109,6 +109,34 @@ async def test_paper_guard_does_not_advance_research(tmp_path, manifest, monkeyp
     assert [call.role for _, call in mock.calls] == ["manuscript"]
 
 
+def test_subscription_badge_reads_only_selected_backend(monkeypatch):
+    calls = []
+
+    async def codex(cli):
+        calls.append("codex")
+        return {"remaining": 67, "windows": []}
+
+    async def agy(cli):
+        calls.append("agy")
+        return agy_quota.quota_groups(sample())
+
+    monkeypatch.setattr(routes_system, "codex_quota_details", codex)
+    monkeypatch.setattr(routes_system, "read_groups", agy)
+    with TestClient(create_app()) as client:
+        url = "/api/system/subscription?backend="
+        result = client.get(url + "codex_cli")
+        assert result.headers["cache-control"] == "no-store"
+        assert result.json() == {"subscription": True, "remaining": 67, "windows": []}
+        assert calls == ["codex"]
+        assert client.get(url + "agy_cli").json()["groups"] == {"gemini": 9, "3p": 62}
+        assert client.get(url + "http_api").status_code == 422
+        config = client.get("/api/system/config").json()
+        config["backends"]["codex_cli"]["auth_mode"] = "api_key"
+        assert client.put("/api/system/config", json=config).status_code == 200
+        assert client.get(url + "codex_cli").json() == {"subscription": False}
+        assert calls == ["codex", "agy"]
+
+
 def test_preview(monkeypatch):
     async def agy(cli):
         return agy_quota.quota_groups(sample())

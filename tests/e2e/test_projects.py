@@ -41,6 +41,45 @@ def _success(response):
     return response.json()
 
 
+def test_parallel_limit_validation_and_persistence(client):
+    config = _success(client.get(CONFIG))
+    for count in (1, 128):
+        config["tools"]["max_parallel_workers"] = count
+        _success(client.put(CONFIG, json=config))
+        assert _success(client.get(CONFIG))["tools"]["max_parallel_workers"] == count
+    for invalid in (0, 129, 1.5, None):
+        config["tools"]["max_parallel_workers"] = invalid
+        assert client.put(CONFIG, json=config).status_code == 422
+    assert _success(client.get(CONFIG))["tools"]["max_parallel_workers"] == 128
+
+
+def test_model_switch_rejects_invalid_or_stale_edits(capsule, manifest):
+    from autoresearch.config import register_project
+    from autoresearch.server.app import create_app
+
+    register_project(capsule)
+    url = f"/api/projects/{manifest.project_id}/model-policy"
+    old = manifest.model_policy.model_dump(mode="json")
+    target = {**old, "default": {**old["default"], "model": "next"}}
+    data = {"expected": old, "policy": target}
+    with TestClient(create_app()) as api:
+        assert api.put(url, json={**data, "restart": True}).status_code == 409
+        for invalid in [
+            {"strict_pin": False},
+            {"halt_on_error": False},
+            {"default": {**old["default"], "reasoning_effort": "persistent"}},
+        ]:
+            assert (
+                api.put(url, json={"expected": old, "policy": {**target, **invalid}}).status_code
+                == 422
+            )
+        assert load_manifest(capsule).model_policy == manifest.model_policy
+        assert api.put(url, json=data).status_code == 200
+        assert api.put(url, json=data).status_code == 409
+        (capsule / "manifest.yaml").write_bytes(manifest_bytes(manifest))
+        assert api.put(url, json=data).status_code == 409
+
+
 def test_machine_model_defaults_are_isolated(client, topic, tmp_path, monkeypatch):
     path = "/api/system/model-defaults"
     assert _success(client.get(path)) is None

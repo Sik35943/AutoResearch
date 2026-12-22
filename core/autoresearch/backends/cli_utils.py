@@ -195,6 +195,10 @@ async def execute(
             if kind := classify_error(stderr):
                 raise BackendError(kind, stderr.strip(), spec.backend, spec.model)
 
+    idle = req.cli_timeout_mode == "idle"
+    loop = asyncio.get_running_loop()
+    watchdog = asyncio.timeout(None if req.cli_timeout_mode == "unlimited" else req.timeout_seconds)
+
     async def output():
         async for chunk in proc.stdout:
             line = chunk.decode("utf-8", "replace")
@@ -208,13 +212,27 @@ async def execute(
                 continue
             if isinstance(event, dict):
                 _validate_event(spec, event, line)
+                # Ignore stderr chatter, non-JSON lines and transport keepalives.
+                if idle and (
+                    event.get("type")
+                    in (
+                        "thread.started",
+                        "turn.started",
+                        "item.started",
+                        "item.updated",
+                        "item.completed",
+                        "turn.completed",
+                    )
+                    or event.get("event") in ("init", "step_update", "result")
+                ):
+                    watchdog.reschedule(loop.time() + req.timeout_seconds)
                 events.append(event)
                 if on_stream:
                     await on_stream(event)
 
     tasks = [asyncio.create_task(coro()) for coro in (feed, diagnostics, output, proc.wait)]
     try:
-        async with asyncio.timeout(req.timeout_seconds):
+        async with watchdog:
             await asyncio.gather(*tasks)
         if proc.returncode:
             details = (
@@ -231,7 +249,12 @@ async def execute(
         if isinstance(exc, BackendError):
             kind, message = exc.kind, str(exc)
         elif isinstance(exc, TimeoutError):
-            kind, message = BackendErrorKind.TIMEOUT, f"CLI timeout after {req.timeout_seconds}s"
+            kind = BackendErrorKind.TIMEOUT
+            message = (
+                f"CLI idle timeout after {req.timeout_seconds}s without activity"
+                if idle
+                else f"CLI timeout after {req.timeout_seconds}s"
+            )
         else:
             kind, message = BackendErrorKind.SUBPROCESS_FAILED, str(exc)
         raise BackendError(

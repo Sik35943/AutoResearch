@@ -4,6 +4,7 @@ import asyncio
 import json
 from contextlib import closing
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -75,6 +76,135 @@ def query(root, sql):
         return [decode_row(row) for row in db.execute(sql)]
 
 
+async def test_live_parallel_settings_expand_then_drain_without_restart(root):
+    register_project(root)
+    started = {name: asyncio.Event() for name in "ABCD"}
+    release = asyncio.Event()
+    active = set()
+    arrivals = []
+
+    async def script(spec, req):
+        data = json.loads(req.prompt)
+        if req.role == "director":
+            if data["step"] == "AXIOM_INIT":
+                return init("ABCD")
+            return {"completed": True, "summary_markdown": "done"}
+        name = data["branch"]["title"]
+        active.add(name)
+        arrivals.append(active.copy())
+        started[name].set()
+        if name in "AB":
+            await release.wait()
+        # Give the scheduler a chance to fill any additional slots.
+        await asyncio.sleep(0)
+        active.remove(name)
+        return done(name)
+
+    app = create_app(backend=MockBackend(script))
+    project = load_manifest(root).project_id
+    path = "/api/system/config"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        settings = (await client.get(path)).json()
+
+        async def resize(count):
+            settings["tools"]["max_parallel_workers"] = count
+            response = await client.put(path, json=settings)
+            assert response.status_code == 200, response.text
+
+        await resize(1)
+        assert (await client.post(f"/api/projects/{project}/run")).status_code == 202
+        _, task, _ = app.state.jobs[project]
+        try:
+            await asyncio.wait_for(started["A"].wait(), 5)
+            assert active == {"A"}
+            await resize(2)
+            await asyncio.wait_for(started["B"].wait(), 5)
+            assert active == {"A", "B"}
+            short = (await client.get(f"/api/projects/{project}/activity?limit=1")).json()
+            assert short["items"][0]["branch_id"] == "B-002"
+            assert [x["branch_id"] for x in short["active"]] == ["B-001"]
+            await resize(1)
+            assert (await client.get(path)).json()["tools"]["max_parallel_workers"] == 1
+        finally:
+            release.set()
+            await asyncio.wait_for(task, 5)
+    assert arrivals == [{"A"}, {"A", "B"}, {"C"}, {"D"}]
+    with closing(connect(root)) as db:
+        assert state(db)["status"] == "COMPLETED"
+        assert state(db)["iteration"] == 4
+
+
+async def test_live_model_change_preserves_active_author_and_switches_new_calls(root):
+    register_project(root)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    seen = []
+
+    async def script(spec, req):
+        data = json.loads(req.prompt)
+        seen.append((req.role, spec.model))
+        if req.role == "director":
+            if data["step"] == "AXIOM_INIT":
+                return init("AB")
+            return {"completed": True, "summary_markdown": "done"}
+        title = data["branch"]["title"]
+        if title == "A":
+            entered.set()
+            await release.wait()
+        return done(title)
+
+    app = create_app(backend=MockBackend(script))
+    manifest = load_manifest(root)
+    project = manifest.project_id
+    base = f"/api/projects/{project}"
+    old = manifest.model_policy.model_dump(mode="json")
+    new = {
+        **old,
+        "default": {"backend": "agy_cli", "model": "gemini-next", "reasoning_effort": "high"},
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as api:
+        config = (await api.get("/api/system/config")).json()
+        config["tools"]["max_parallel_workers"] = 1
+        await api.put("/api/system/config", json=config)
+        await api.post(base + "/run")
+        _, task, _ = app.state.jobs[project]
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            payload = {"expected": old, "policy": new}
+            response = await api.put(base + "/model-policy", json=payload)
+            assert response.status_code == 200, response.text
+            assert (await api.put(base + "/model-policy", json=payload)).status_code == 409
+            assert not task.done()
+            assert load_manifest(root).model_policy.default.model == "gemini-next"
+        finally:
+            release.set()
+            await asyncio.wait_for(task, 6)
+        assert seen == [
+            ("director", "pinned-1"),
+            ("explorer", "pinned-1"),
+            ("explorer", "gemini-next"),
+            ("director", "gemini-next"),
+        ]
+        assert "已手动切换模型" in (await api.get(base + "/activity")).text
+    with closing(connect(root)) as db:
+        assert state(db)["status"] == "COMPLETED"
+        assert get_checkpoint(db, "policy") == new
+        assert dict(db.execute("SELECT title,provenance_model FROM blackboard_cards")) == {
+            "A": "pinned-1",
+            "B": "gemini-next",
+        }
+        assert (
+            db.execute(
+                "SELECT count(*) FROM events WHERE event_type='MODEL_POLICY_CHANGED'"
+            ).fetchone()[0]
+            == 1
+        )
+
+
 async def test_horizontal_and_vertical_work_while_siblings_are_still_running(root):
     arrivals = set()
     all_started = asyncio.Event()
@@ -144,6 +274,46 @@ async def test_horizontal_and_vertical_work_while_siblings_are_still_running(roo
             for item in items
             if item["branch_id"] in ("B-002", "B-003")
         )
+
+
+async def test_explicit_interrupt_preserves_parallel_steps_for_resume(root):
+    register_project(root)
+    entered = asyncio.Event()
+    calls = []
+    cancelled = []
+
+    async def slow(spec, req):
+        assert req.cli_timeout_mode == "unlimited"
+        if req.role == "director":
+            return init("AB")
+        name = json.loads(req.prompt)["branch"]["title"]
+        calls.append(name)
+        if len(calls) == 2:
+            entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.append(name)
+
+    app = create_app(backend=MockBackend(slow))
+    base = "/api/projects/" + load_manifest(root).project_id
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        config = (await client.get("/api/system/config")).json()
+        config["tools"]["max_parallel_workers"] = 2
+        await client.put("/api/system/config", json=config)
+        assert (await client.post(base + "/run")).status_code == 202
+        await asyncio.wait_for(entered.wait(), 5)
+        assert (await client.post(base + "/interrupt")).status_code == 409
+        assert (await client.post(base + "/pause")).json()["status"] == "PAUSING"
+        response = await asyncio.wait_for(client.post(base + "/interrupt"), 5)
+        assert response.json()["status"] == "PAUSED"
+        assert sorted(cancelled) == ["A", "B"]
+        assert len(query(root, "SELECT key FROM checkpoints WHERE key GLOB 'inflight:*'")) == 2
+        assert not query(root, "SELECT * FROM branches WHERE status='ACTIVE'")
+    backend = MockBackend([done("A"), done("B"), {"completed": True, "summary_markdown": "ok"}])
+    assert (await runner(root, backend).resume())["status"] == "COMPLETED"
 
 
 async def test_concurrent_pause_saves_independent_steps_and_resume_after_move(root, tmp_path):
@@ -288,6 +458,24 @@ async def test_director_can_add_a_deeper_child_and_a_new_root(root):
     ]
     assert query(root, "SELECT parent_id FROM branches WHERE title='independent'") == [
         {"parent_id": None}
+    ]
+
+
+async def test_director_synthesis_requires_real_sources_and_can_resume(root):
+    child = {**proposal("combined"), "epistemic_move": "SYNTHESIS", "merged_from": ["B-002"]}
+    review = {"summary_markdown": "review", "branches": [child]}
+    backend = MockBackend([init("AB"), done("A"), done("B"), review])
+    result = await runner(root, backend, 1).run()
+    assert result["last_error_code"] == "schema_violation"
+    assert not query(root, "SELECT id FROM branches WHERE title='combined'")
+    fixed = {**review, "branches": [{**child, "parent_id": "B-001"}]}
+    backend = MockBackend([fixed, done("combined"), {"completed": True, "summary_markdown": "ok"}])
+    result = await runner(root, backend, 1).resume()
+    assert result["status"] == "COMPLETED", result
+    assert backend.calls[1][1].role == "synthesizer"
+    assert [p["id"] for p in json.loads(backend.calls[1][1].prompt)["parents"]] == [
+        "B-001",
+        "B-002",
     ]
 
 

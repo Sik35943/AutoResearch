@@ -73,12 +73,23 @@ class EnabledTools(Record):
     latex_compile: StrictBool | Literal["auto"] = "auto"
 
 
+CliTimeoutMode = Literal["unlimited", "total", "idle"]
+
+
+def default_cli_timeout(seconds: int) -> CliTimeoutMode:
+    # Legacy projects always wrote 900, even when no limit was chosen in the UI.
+    return "unlimited" if seconds == 900 else "total"
+
+
 class Execution(Record):
     max_iterations: PositiveInt | None = None
     max_wall_hours: PositiveFloat | None = None
     agy_reserve_percent: int = Field(default=0, ge=0, le=99)
     codex_reserve_percent: int = Field(default=0, ge=0, le=99)
     branch_timeout_seconds: PositiveInt = 900
+    cli_timeout_mode: CliTimeoutMode = Field(
+        default_factory=lambda data: default_cli_timeout(data["branch_timeout_seconds"])
+    )
     sandbox_timeout_seconds: PositiveInt = 120
     sandbox_memory_mb: PositiveInt = 4096
     enabled_tools: EnabledTools = Field(default_factory=EnabledTools)

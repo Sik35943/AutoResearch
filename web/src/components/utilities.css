@@ -501,6 +501,21 @@
   grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
   gap: 0 16px;
 }
+.ar-parallel-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ar-parallel-options input {
+  width: 90px;
+  margin-right: 4px;
+}
+.ar-parallel-options button[aria-pressed='true'] {
+  background: #eeefff;
+  border-color: var(--ar-accent);
+  color: var(--ar-accent);
+}
 .ar-settings p:not(.ar-failure) {
   color: var(--ar-dim);
   margin: 10px 0;

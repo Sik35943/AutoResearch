@@ -186,6 +186,24 @@ def test_quota_windows():
     assert _remaining({"rateLimits": {"primary": None}}) is None
 
 
+def test_timeout_modes_survive_budget_roundtrip(root):
+    register_project(root)
+    project = load_manifest(root)
+    path = "/api/projects/" + project.project_id
+    assert project.execution.cli_timeout_mode == "unlimited"
+    assert "cli_timeout_mode" not in (root / "manifest.yaml").read_text(encoding="utf8")
+    with TestClient(create_app()) as api:
+        params = api.get(path + "/tree").json()["run_state"]["limits"]
+        params["max_iterations"] = None
+        for mode, seconds in (("total", 900), ("idle", 1800), ("unlimited", 1800)):
+            params.update(cli_timeout_mode=mode, branch_timeout_seconds=seconds)
+            assert api.put(path + "/budget", json=params).status_code == 200
+            assert api.get(path + "/tree").json()["run_state"]["limits"] == params
+        params["cli_timeout_mode"] = "invalid"
+        assert api.put(path + "/budget", json=params).status_code == 422
+    assert load_manifest(root).model_policy == project.model_policy
+
+
 async def test_extend_budget_in_place(root):
     register_project(root)
     mock = MockBackend([INIT, NEXT, NEXT])

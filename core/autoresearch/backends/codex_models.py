@@ -94,7 +94,7 @@ async def _read_catalog(proc, *, quota=False):
     await send("initialized", {})
     if quota:
         await send("account/rateLimits/read", {}, 2)
-        return _remaining(await response(2))
+        return _quota_details(await response(2))
     models = {}
     seen = set()
     params = {"limit": 100, "includeHidden": False}
@@ -134,13 +134,43 @@ async def list_codex_models(cli: CodexCLI, timeout: float = 12) -> list[CodexMod
     return await _query(cli, timeout, quota=False)
 
 
-async def remaining_quota(cli: CodexCLI) -> float | None:
+def _quota_details(result: dict) -> dict:
+    """Expose only standard usage windows, without account or billing metadata."""
+    remaining = _remaining(result)
+    windows = []
+    limits = result.get("rateLimits") or {}
+    if isinstance(limits, dict):
+        for name in ("primary", "secondary"):
+            window = limits.get(name)
+            if not isinstance(window, dict):
+                continue
+            used = window.get("usedPercent")
+            if type(used) not in (int, float) or not 0 <= used <= 100:
+                continue
+            minutes = window.get("windowDurationMins")
+            reset = window.get("resetsAt")
+            windows.append(
+                {
+                    "name": name,
+                    "remaining": 100 - used,
+                    "minutes": minutes if type(minutes) is int and minutes > 0 else None,
+                    "resets_at": reset if type(reset) is int and 0 < reset < 253402300800 else None,
+                }
+            )
+    return {"remaining": remaining, "windows": windows}
+
+
+async def codex_quota_details(cli: CodexCLI) -> dict:
     if cli.auth_mode != "subscription":
-        return None
+        return {"remaining": None, "windows": []}
     try:
         return await _query(cli, 12, quota=True)
     except CatalogError:
-        return None
+        return {"remaining": None, "windows": []}
+
+
+async def remaining_quota(cli: CodexCLI) -> float | None:
+    return (await codex_quota_details(cli))["remaining"]
 
 
 async def _query(cli, timeout, *, quota):

@@ -78,7 +78,7 @@ class Budget:
 
 def halt(ctx, exc, budget=None, branch_id=None):
     db = ctx.db
-    spec = ctx.manifest.model_policy.for_role(ctx.role)
+    spec = getattr(ctx, "invocation_pin", None) or ctx.manifest.model_policy.for_role(ctx.role)
     if not isinstance(exc, BackendError):
         kind = (
             BackendErrorKind.TIMEOUT

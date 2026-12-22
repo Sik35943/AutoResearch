@@ -20,6 +20,7 @@ import ResearchActivity, {
 } from './components/ResearchActivity'
 import ProjectLauncher from './components/ProjectLauncher'
 import TopControlBar, { activeRun } from './components/TopControlBar'
+import SubscriptionQuota from './components/SubscriptionQuota'
 import ExplorationTreeView from './components/ExplorationTreeView'
 import NodeInspectorDrawer from './components/NodeInspectorDrawer'
 import BlackboardView from './components/BlackboardView'
@@ -56,6 +57,9 @@ function Workspace({
     [node, setNode] = useState(''),
     [issue, setIssue] = useState('')
   const [activity, setActivity] = useState<ActivityPage>()
+  const [focusCall, setFocusCall] = useState<number>()
+  const [progressRev, setProgressRev] = useState(0)
+  const progressTimer = useRef(0)
   const [tree, setTree] = useState<Tree>(),
     [board, setBoard] = useState<Board>({ cards: [], dependencies: [], wants: [] })
   const [rev, setRev] = useState(0),
@@ -68,6 +72,15 @@ function Workspace({
     (e: ResearchEvent) => {
       setEvents((ev) => [e, ...ev].slice(0, 160))
       if (e.event_type === 'AGENT_LOG') return
+      if (e.event_type === 'AGENT_PROGRESS') {
+        if (!progressTimer.current) {
+          progressTimer.current = window.setTimeout(() => {
+            setProgressRev((value) => value + 1)
+            progressTimer.current = 0
+          }, 400)
+        }
+        return
+      }
       if (e.event_type === 'TASK_FAILED') setIssue(String(e.payload.message))
       if (e.event_type === 'MANUSCRIPT_STARTED') setWriting(true)
       if (
@@ -86,7 +99,16 @@ function Workspace({
     [refresh],
   )
   const online = useEvents(id, event)
-  useEffect(() => () => clearTimeout(timer.current), [])
+  useEffect(
+    () => () => {
+      clearTimeout(timer.current)
+      clearTimeout(progressTimer.current)
+    },
+    [],
+  )
+  useEffect(() => {
+    if (tab !== 4) setFocusCall(undefined)
+  }, [tab])
   useEffect(() => {
     const controller = new AbortController()
     api<ActivityPage>(base + '/activity', { signal: controller.signal })
@@ -95,7 +117,7 @@ function Workspace({
         if (!controller.signal.aborted) setIssue(String(e))
       })
     return () => controller.abort()
-  }, [base, rev])
+  }, [base, rev, progressRev])
   useEffect(() => {
     const abort = new AbortController()
     const opts = { signal: abort.signal }
@@ -144,7 +166,8 @@ function Workspace({
           <ChevronRight size={15} />
           <strong title={project.path}>{project.name}</strong>
         </div>
-        <div>
+        <div className="workspace-actions">
+          <SubscriptionQuota limits={run.limits ?? project.execution} />
           <button
             className="ar-btn usage-chip"
             title="查看项目累计用量和全部研究动态"
@@ -165,9 +188,16 @@ function Workspace({
           </button>
         </div>
       </div>
-      <TopControlBar project={project} run={run} execute={execute} busy={busy} />
+      <TopControlBar project={project} run={run} execute={execute} busy={busy} refresh={refresh} />
       {tab !== 4 && (
-        <CurrentWork page={activity} open={() => setTab(4)} running={activeRun(run) || writing} />
+        <CurrentWork
+          page={activity}
+          open={(seq) => {
+            setFocusCall(seq)
+            setTab(4)
+          }}
+          running={activeRun(run) || writing}
+        />
       )}
       {issue && (
         <div className="ar-error" role="alert">
@@ -182,7 +212,12 @@ function Workspace({
           <button key={label} onClick={() => setTab(i)} aria-selected={i === tab}>
             <Icon size={16} />
             {label}
-            {i < 2 && <small>{i === 0 ? tree?.nodes.length || 0 : board.cards.length}</small>}
+            {i === 0 && <small>{tree?.nodes.length ?? 0}</small>}
+            {i === 1 && (
+              <small title={board.cards.length + ' 张卡片 · ' + board.wants.length + ' 条问题'}>
+                {board.cards.length + board.wants.length}
+              </small>
+            )}
           </button>
         ))}
         <div className="spacer" />
@@ -241,9 +276,10 @@ function Workspace({
         )}
         {tab === 4 && (
           <ResearchActivity
+            focus={focusCall}
             project={project}
             page={activity}
-            revision={rev}
+            revision={rev + progressRev}
             running={activeRun(run) || writing}
             select={setNode}
           />

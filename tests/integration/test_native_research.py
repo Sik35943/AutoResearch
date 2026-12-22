@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from autoresearch.backends import cli_utils
+from autoresearch.backends.mock import MockBackend
 from autoresearch.config import register_project
 from autoresearch.engine.guardrails import get_checkpoint
 from autoresearch.engine.runner import Runner
@@ -92,6 +93,14 @@ else:
         assert Path('scripts/probe.py').exists()
         if (folder/'bad').exists():
             result='invalid JSON'
+        elif (folder/'lineage.json').exists():
+            assert data['current_branch_id']=='B-001'
+            assert data['existing_branch_ids']==['B-001','B-002']
+            sources=json.loads((folder/'lineage.json').read_text())
+            result={'outcome':'SPAWN_CHILDREN','summary_markdown':'follow-ups',
+                    'child_branches':[dict(title='Follow '+str(i),epistemic_move='SYNTHESIS',
+                        hypothesis='preserved',niche_tag='lineage',merged_from=ids)
+                        for i,ids in enumerate(sources)]}
         elif (folder/'continue').exists():
             result={'outcome':'CONTINUE','summary_markdown':'partial'}
         else:
@@ -180,6 +189,65 @@ async def test_save_first_and_retry_only_organizer(native_project, tmp_path):
         assert client.get(base + "/activity").json()["usage"]["total"] == 6 * 13
 
 
+async def test_synthesis_sources_on_organizer_resume(native_project, tmp_path):
+    root = native_project
+    path = tmp_path / "lineage.json"
+    path.write_text(json.dumps([["B-999"]]))
+    failed = await Runner(root).run()
+    assert failed["status"] == "PAUSED_ON_ERROR"
+    assert failed["last_error_code"] == "schema_violation"
+    assert "Unknown synthesis parent" in failed["last_error_message"]
+    assert len(calls(tmp_path)) == 4
+    with closing(connect(root)) as db:
+        assert get_checkpoint(db, "inflight:B-001")["calls"] == []
+        assert db.execute("SELECT count(*) FROM branches").fetchone()[0] == 2
+
+    path.write_text(
+        json.dumps(
+            [
+                [],
+                ["B-001"],
+                ["B-001", "B-001"],
+                ["B-002"],
+                ["B-002", "B-002"],
+                ["B-001", "B-002"],
+                ["B-002", "B-001", "B-002"],
+            ]
+        )
+    )
+    result = await Runner(root).resume()
+    assert result["status"] == "PAUSED" and result["iteration"] == 1, result
+    assert [c["role"] for c in calls(tmp_path)[4:]] == ["organizer"]
+    with closing(connect(root)) as db:
+        rows = [
+            decode_row(row)
+            for row in db.execute("SELECT * FROM branches WHERE parent_id='B-001' ORDER BY id")
+        ]
+        assert len(rows) == 7
+        assert all(r["hypothesis"] == "preserved" for r in rows)
+        assert all(
+            r["epistemic_move"] == "DEEP_DERIVATION" and not r["merged_from"] for r in rows[:3]
+        )
+        assert all(
+            r["epistemic_move"] == "SYNTHESIS" and sorted(r["merged_from"]) == ["B-001", "B-002"]
+            for r in rows[3:]
+        )
+        assert (
+            db.execute(
+                "SELECT count(*) FROM events WHERE event_type='BRANCH_LINEAGE_RESOLVED'"
+            ).fetchone()[0]
+            == 6
+        )
+        assert not get_checkpoint(db, "inflight:B-001")
+    register_project(root)
+    with TestClient(create_app()) as api:
+        base = "/api/projects/" + load_manifest(root).project_id
+        edges = api.get(base + "/tree").json()["edges"]
+        assert len(edges) == 11
+        assert len({(edge["source"], edge["target"]) for edge in edges}) == 11
+        assert "已核对分支来源" in api.get(base + "/activity").text
+
+
 async def test_resume_by_id_isolated_and_portable(native_project, tmp_path):
     root = native_project
     (tmp_path / "continue").touch()
@@ -226,6 +294,43 @@ async def test_pause_does_not_start_organizer(native_project, tmp_path):
     (tmp_path / "pause").unlink()
     assert (await Runner(root).resume())["iteration"] == 1
     assert [c["role"] for c in calls(tmp_path)[3:]] == ["organizer", "critic"]
+
+
+async def test_switch_after_archiving_reuses_report_and_preserves_author(native_project, tmp_path):
+    (tmp_path / "pause").touch()
+    root = native_project
+    register_project(root)
+    assert (await Runner(root).run())["status"] == "PAUSED"
+    manifest = load_manifest(root)
+    old = manifest.model_policy.model_dump(mode="json")
+    new = {**old, "default": {"backend": "http_api", "model": "new-editor"}}
+    with TestClient(create_app()) as client:
+        response = client.put(
+            f"/api/projects/{manifest.project_id}/model-policy",
+            json={"expected": old, "policy": new},
+        )
+        assert response.status_code == 200, response.text
+    backend = MockBackend(
+        [
+            {
+                "outcome": "SUBMIT_CANDIDATE",
+                "summary_markdown": "archived findings",
+                "candidate_cards": [
+                    {"tier": "L1", "title": "Idea", "card_type": "idea", "statement": "idea"}
+                ],
+            }
+        ]
+    )
+    result = await Runner(root, backend).resume()
+    assert result["iteration"] == 1, result
+    assert [(s.model, r.role) for s, r in backend.calls] == [("new-editor", "organizer")]
+    assert "## Research B-001" in json.loads(backend.calls[0][1].prompt)["report"]
+    with closing(connect(root)) as db:
+        for table in ("branches", "blackboard_cards"):
+            row = db.execute(
+                f"SELECT provenance_backend,provenance_model FROM {table} WHERE provenance_model IS NOT NULL"
+            ).fetchone()
+            assert tuple(row) == (old["default"]["backend"], "agent")
 
 
 async def test_quota_holds_after_report_then_detect_tampering(
