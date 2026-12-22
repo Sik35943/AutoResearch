@@ -9,8 +9,9 @@ from ..engine.guardrails import checkpoint, clean, get_checkpoint
 from ..engine.runner import Runner, budget_completed, request_pause
 from ..models.common import Record
 from ..models.manifest import CliTimeoutMode, ModelPolicy, RoleOverrides
+from ..models.tree import research_role
 from ..storage.capsule import load_manifest, manifest_bytes, resolve_uri
-from ..storage.db import connect, emit, stage_write, state, transaction
+from ..storage.db import connect, emit, stage_write, state, transaction, utcnow
 from .routes_projects import resolve_project
 
 router = APIRouter(prefix="/api/projects")
@@ -104,6 +105,10 @@ def _save_policy(root, db, change, active=None):
         raise HTTPException(422, "请选择与当前配置不同的模型或推理强度。")
     if active is not None and state(db)["status"] not in {"RUNNING", "INITIALIZING", "PAUSING"}:
         raise HTTPException(409, "研究状态已改变，请刷新后重试。")
+    for bid, overrides in change.policy.branch_overrides.items():
+        row = db.execute("SELECT epistemic_move FROM branches WHERE id=?", (bid,)).fetchone()
+        if not row or overrides.keys() - {research_role(row[0]), "critic", "harvester"}:
+            raise HTTPException(422, f"分支 {bid} 不存在或不支持所选角色，请刷新后核对。")
     # Validate the whole manifest (including persistent effort acceptance criteria)
     # before changing either the durable lock or the running scheduler.
     updated = manifest.model_copy(update={"model_policy": change.policy})
@@ -118,21 +123,42 @@ def _save_policy(root, db, change, active=None):
         for role in RoleOverrides.model_fields
         if change.policy.for_role(role) != previous.for_role(role)
     ]
-    with transaction(db):
-        if get_checkpoint(db, "original_policy") is None:
-            checkpoint(db, "original_policy", previous.model_dump(mode="json"))
-        checkpoint(db, "policy", change.policy.model_dump(mode="json"))
-        stage_write(db, root / "manifest.yaml", data)
-        emit(
-            db,
-            "MODEL_POLICY_CHANGED",
-            {
-                "previous": previous.model_dump(mode="json"),
-                "policy": change.policy.model_dump(mode="json"),
-                "roles": changes,
-                "restart": change.restart,
-            },
-        )
+    branches = sorted(
+        bid
+        for bid in previous.branch_overrides.keys() | change.policy.branch_overrides.keys()
+        if previous.branch_overrides.get(bid) != change.policy.branch_overrides.get(bid)
+    )
+    policy = change.policy.model_dump(mode="json")
+    try:
+        with transaction(db):
+            if get_checkpoint(db, "original_policy") is None:
+                checkpoint(db, "original_policy", previous.model_dump(mode="json"))
+            checkpoint(db, "policy", policy)
+            stage_write(db, root / "manifest.yaml", data)
+            emit(
+                db,
+                "MODEL_POLICY_CHANGED",
+                {
+                    "previous": previous.model_dump(mode="json"),
+                    "policy": policy,
+                    "roles": changes,
+                    "branches": branches,
+                    "restart": change.restart,
+                },
+            )
+    except OSError as exc:
+        # The SQLite outbox commits before manifest.yaml is replaced. Never let
+        # an in-flight initialization overwrite that commit with its old policy.
+        if get_checkpoint(db, "policy") != policy:
+            raise
+        if active is not None:
+            active.manifest.model_policy = change.policy
+            db.execute("UPDATE run_state SET status='PAUSING',updated_at=?", (utcnow(),))
+            emit(db, "PAUSE_REQUESTED")
+        raise HTTPException(
+            503,
+            "新模型已写入检查点，但项目文件写入失败。请检查文件占用和磁盘空间，重新打开项目后核对。",
+        ) from exc
     if active is not None:
         active.manifest.model_policy = change.policy
 

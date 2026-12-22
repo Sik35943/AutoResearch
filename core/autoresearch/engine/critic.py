@@ -88,7 +88,7 @@ async def evaluate(
     """Return card fields only. Backend errors propagate without committing any card."""
     policy = ctx.manifest.model_policy
     result_pins = getattr(ctx, "result_pins", {})
-    author = result_pins.get(author_role, policy.for_role(author_role))
+    author = result_pins.get(author_role) or policy.for_role(author_role, branch_id)
     evidence = {}
     card = {
         **candidate.model_dump(exclude={"depends_on", "repro_script", "repro_script_uri"}),
@@ -136,7 +136,7 @@ async def evaluate(
         "relevant_cards": relevant,
     }
     verdict = await _review(ctx, branch_id, review_data)
-    critic = result_pins.get("critic", policy.for_role("critic")).model_dump()
+    critic = (result_pins.get("critic") or policy.for_role("critic", branch_id)).model_dump()
     critic["fresh_context"] = True
     evidence["critic"] = critic
     if script := verdict.counterexample_script:

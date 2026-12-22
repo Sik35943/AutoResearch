@@ -24,9 +24,9 @@ def verify_policy(ctx):
     saved = get_checkpoint(ctx.db, "policy")
     current = policy.model_dump(mode="json")
     if saved is not None:
-        # Older checkpoints predate the literature role. Only a null override
-        # is equivalent to its absence; all previously pinned tuples remain exact.
+        # Older checkpoints predate literature and branch-specific pins.
         saved["role_overrides"].setdefault("literature", None)
+        saved.setdefault("branch_overrides", {})
     if saved is not None and saved != current:
         pin = saved["default"]
         raise BackendError(
@@ -78,7 +78,9 @@ class Budget:
 
 def halt(ctx, exc, budget=None, branch_id=None):
     db = ctx.db
-    spec = getattr(ctx, "invocation_pin", None) or ctx.manifest.model_policy.for_role(ctx.role)
+    spec = getattr(ctx, "invocation_pin", None) or ctx.manifest.model_policy.for_role(
+        ctx.role, branch_id
+    )
     if not isinstance(exc, BackendError):
         kind = (
             BackendErrorKind.TIMEOUT

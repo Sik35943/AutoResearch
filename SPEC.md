@@ -21,7 +21,7 @@ AutoResearch is an open-source, cross-platform, unattended autonomous research s
    - Do NOT build rigid deterministic LaTeX templating/typesetting engines. When the user (or the Director) wants a LaTeX manuscript/proof report, spawn a normal **Manuscript Subagent** with read access to the Blackboard DAG (`blackboard/`), generated figures (`blobs/`), and an optional LaTeX compile command (`tectonic`/`xelatex`/`pdflatex` if available) so the model writes, compiles, and fixes the `.tex` autonomously.
 
 3. **Strict Model Pinning & Fail-Fast Atomic Halt (Zero Silent Fallback)**
-   - Every project (and optionally each agent role) MUST pin an exact `(backend, model, reasoning_effort)` tuple.
+   - Every project MUST pin an exact `(backend, model, reasoning_effort)` tuple. A branch-specific role pin takes precedence over a project role pin, then the project default. Child branches resolve their own pins independently.
    - **FORBIDDEN**: Never automatically fall back, downgrade, or switch models when rate-limited, quota-exhausted, or encountering an error. An explicit user change through the project model-policy endpoint updates the manifest and checkpoint together and records the change in the event log. Running calls retain their original pins unless the user explicitly interrupts and resumes the project.
    - **Required Behavior on Error / Rate Limit / Quota Exhaustion**:
      1. Discard or mark the in-flight uncommitted step as `INTERRUPTED` (**NEVER write partial or unverified output to the Blackboard**).
@@ -245,6 +245,8 @@ model_policy:
     harvester: null
     synthesizer: null
     manuscript: null
+    literature: null
+  branch_overrides: {}          # Existing branch ID -> role -> exact pin. Omit empty entries.
 
 execution:
   max_iterations: 100
@@ -595,6 +597,7 @@ All tools are exposed cleanly to agents (either via helper CLI commands callable
 - `POST /api/projects/{id}/run` — Start or resume unattended research loop.
 - `POST /api/projects/{id}/pause` — Request graceful pause after current atomic step.
 - `POST /api/projects/{id}/manuscript` — Spawn on-demand LaTeX Manuscript Subagent.
+- `PUT /api/projects/{id}/model-policy` — Compare `expected` and replace the full `policy` in one operation. Branch settings can target the branch's explorer or synthesizer, critic, and harvester. Organizers inherit the corresponding author's current setting. Explicit `restart: true` interrupts all in-flight research for this project and resumes from checkpoints.
 - `GET /api/projects/{id}/tree` — Full Exploration Tree nodes + edges + run_state.
 - `GET /api/projects/{id}/branches/{branch_id}` — Detailed notes, scripts, logs, and linked plot blobs.
 - `GET /api/projects/{id}/blackboard` — All L1 / L2 / L-Neg cards, DAG dependency edges, and Want-List items.

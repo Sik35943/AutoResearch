@@ -32,7 +32,7 @@ async def invoke_pinned(
     on_stream=None,
 ):
     """A single dispatch. The injection seam is available only to Python callers."""
-    spec = policy.for_role(req.organize_for or req.role)
+    spec = policy.for_role(req.organize_for or req.role, req.branch_id)
     if policy.strict_pin is not True or policy.halt_on_error is not True:
         raise BackendError(
             BackendErrorKind.MODEL_UNAVAILABLE,

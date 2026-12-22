@@ -26,6 +26,10 @@ class EpistemicMove(StrEnum):
     SYNTHESIS = "SYNTHESIS"
 
 
+def research_role(epistemic_move: str) -> str:
+    return "synthesizer" if epistemic_move == EpistemicMove.SYNTHESIS else "explorer"
+
+
 class BranchNode(Timestamped):
     id: Identifier
     parent_id: Identifier | None = None

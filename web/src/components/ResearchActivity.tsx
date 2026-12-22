@@ -62,6 +62,8 @@ export type ActivityPage = {
   usage: TokenUsage
 }
 const pageItems = (page?: ActivityPage) => [...(page?.items ?? []), ...(page?.active ?? [])]
+const distinctEntries = (rows: Entry[]) =>
+  Array.from(new Map(rows.map((row) => [row.seq, row])).values())
 const format = (n: number) => n.toLocaleString('zh-CN')
 const stamp = (date: string) =>
   new Date(date).toLocaleString('zh-CN', {
@@ -242,6 +244,25 @@ function Timeline({
     '/api/projects/' + project.project_id + '/activity?' + (filter ? 'role=' + filter : '')
   const latest = filter ? head : first
   const before = cursor === undefined ? latest?.before : cursor
+  const livePage = pageItems(latest)
+  // A slow branch can finish or be interrupted after the user loaded its page.
+  // When it drops out of the pinned calls, refresh that range for its final status.
+  const unpinned = older.find(
+    (row) => row.status === 'active' && !livePage.some((item) => item.seq === row.seq),
+  )?.seq
+  useEffect(() => {
+    if (!unpinned) return
+    const controller = new AbortController()
+    api<ActivityPage>(url + '&before=' + (unpinned + 1), { signal: controller.signal })
+      .then((page) => {
+        const updates = new Map(page.items.map((item) => [item.seq, item]))
+        setOlder((old) => old.map((row) => updates.get(row.seq) ?? row))
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setErr(String(e))
+      })
+    return () => controller.abort()
+  }, [url, unpinned])
   useEffect(() => {
     if (!filter) return
     const controller = new AbortController()
@@ -258,10 +279,7 @@ function Timeline({
     setErr('')
     try {
       const page = await api<ActivityPage>(url + '&before=' + before)
-      // Active calls are kept current by the first page, including pinned siblings.
-      setOlder((old) =>
-        [...(latest?.items ?? []), ...old, ...page.items].filter((row) => row.status !== 'active'),
-      )
+      setOlder((old) => distinctEntries([...old, ...(latest?.items ?? []), ...page.items]))
       setCursor(page.before)
     } catch (e) {
       setErr(String(e))
@@ -269,9 +287,9 @@ function Timeline({
       setBusy(false)
     }
   }
-  const entries = Array.from(
-    new Map([...older, ...pageItems(latest)].map((row) => [row.seq, row])).values(),
-  ).sort((a, b) => Number(b.status === 'active') - Number(a.status === 'active') || b.seq - a.seq)
+  const entries = distinctEntries([...older, ...livePage]).sort(
+    (a, b) => Number(b.status === 'active') - Number(a.status === 'active') || b.seq - a.seq,
+  )
   return (
     <>
       {!latest && !err && <p>正在读取项目历史…</p>}

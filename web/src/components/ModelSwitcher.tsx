@@ -1,21 +1,32 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowLeftRight, X } from 'lucide-react'
 import { api } from '../api'
-import type { ModelPin, Project, RunState } from '../types'
+import type { Branch, ModelPin, Project, RunState } from '../types'
+import AgentModelEditor, {
+  applyAgents,
+  changedAgents,
+  describe,
+  type AgentEdit,
+} from './AgentModelEditor'
 import { PinEditor, roles, useBackendModels } from './ProjectLauncher'
 
-const targets = { default: '项目默认模型', all: '全部角色', ...roles }
+const targets = {
+  default: '项目默认模型',
+  agents: '指定 Agent · 分别设置模型',
+  all: '全部角色和分支',
+  ...roles,
+}
 type Target = keyof typeof targets
-const describe = (pin: ModelPin) =>
-  [pin.backend, pin.model, pin.reasoning_effort || '默认强度'].join(' · ')
 
 export default function ModelSwitcher({
   project,
+  branches,
   run,
   onClose,
   onSaved,
 }: {
   project: Project
+  branches: Branch[]
   run: RunState
   onClose: () => void
   onSaved: (message: string) => void
@@ -23,6 +34,7 @@ export default function ModelSwitcher({
   const dialog = useRef<HTMLDialogElement>(null)
   const [original] = useState(project.model_policy)
   const [target, setTarget] = useState<Target>('default')
+  const [edits, setEdits] = useState<AgentEdit[]>([])
   const current = original.role_overrides[target] ?? original.default
   const [effort, setEffort] = useState(current.reasoning_effort)
   const [choice, setChoice] = useState<ModelPin | null>(current)
@@ -33,15 +45,25 @@ export default function ModelSwitcher({
   const codex = useBackendModels('/api/system/codex/models', 'Codex 未返回可见模型。', true)
   const agy = useBackendModels('/api/system/agy/models', 'Antigravity 未返回可见模型。', true)
   const active = ['INITIALIZING', 'RUNNING', 'PAUSING'].includes(run.status)
-  const isRole = target !== 'default' && target !== 'all'
+  const batch = target === 'agents'
+  const changes = changedAgents(original, edits)
+  const isRole = target in roles
   const pin = inherit ? original.default : choice
-  const overridden = Object.values(original.role_overrides).some(Boolean)
-  const unchanged = inherit
-    ? !original.role_overrides[target]
-    : pin && describe(pin) === describe(current) && !(target === 'all' && overridden)
+  const overridden =
+    Object.values(original.role_overrides).some(Boolean) ||
+    Object.keys(original.branch_overrides ?? {}).length > 0
+  const unchanged = batch
+    ? !changes.length || edits.some((edit) => !edit.choice)
+    : inherit
+      ? !original.role_overrides[target]
+      : pin && describe(pin) === describe(current) && !(target === 'all' && overridden)
   const interrupt = active && restart
   const needsCriteria =
-    pin?.reasoning_effort === 'persistent' &&
+    (batch
+      ? edits.some(
+          ({ choice }) => choice !== 'inherit' && choice?.reasoning_effort === 'persistent',
+        )
+      : pin?.reasoning_effort === 'persistent') &&
     !project.problem.success_criteria.some((text) => text.trim())
 
   useEffect(() => {
@@ -53,15 +75,18 @@ export default function ModelSwitcher({
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!pin || busy || unchanged || needsCriteria) return
-    const policy = {
-      ...original,
-      default: isRole ? original.default : pin,
-      role_overrides: isRole
-        ? { ...original.role_overrides, [target]: inherit ? null : pin }
-        : target === 'all'
-          ? {}
-          : original.role_overrides,
-    }
+    const policy = batch
+      ? applyAgents(original, changes)
+      : {
+          ...original,
+          default: isRole ? original.default : pin,
+          role_overrides: isRole
+            ? { ...original.role_overrides, [target]: inherit ? null : pin }
+            : target === 'all'
+              ? {}
+              : original.role_overrides,
+          branch_overrides: target === 'all' ? {} : original.branch_overrides,
+        }
     setBusy(true)
     setError('')
     try {
@@ -70,9 +95,9 @@ export default function ModelSwitcher({
         body: JSON.stringify({ expected: original, policy, restart: interrupt }),
       })
       onSaved(
-        targets[target] +
-          '已切换为 ' +
-          describe(pin) +
+        (batch
+          ? '已更新 ' + changes.length + ' 个 Agent 的模型配置'
+          : targets[target] + '已切换为 ' + describe(pin)) +
           (interrupt ? '，已请求从检查点续跑。' : '。'),
       )
     } catch (err) {
@@ -115,6 +140,7 @@ export default function ModelSwitcher({
                   const key = e.target.value as Target
                   const initial = original.role_overrides[key] ?? original.default
                   setTarget(key)
+                  setEdits([])
                   setChoice(initial)
                   setEffort(initial.reasoning_effort)
                   setInherit(false)
@@ -129,12 +155,24 @@ export default function ModelSwitcher({
                 ))}
               </select>
             </label>
-            <small>
-              当前{isRole && !original.role_overrides[target] ? '继承项目默认' : ''} ·{' '}
-              {describe(current)}
-              {target === 'default' && '。已有单独配置的角色不变。'}
-              {target === 'all' && '。全部角色将统一使用新模型，并清除角色单独配置。'}
-            </small>
+            {batch ? (
+              <AgentModelEditor
+                original={original}
+                branches={branches}
+                edits={edits}
+                setEdits={setEdits}
+                codex={codex}
+                agy={agy}
+              />
+            ) : (
+              <small>
+                当前{isRole && !original.role_overrides[target] ? '继承项目默认' : ''} ·{' '}
+                {describe(current)}
+                {target === 'default' && '。已单独配置的角色和分支不变。'}
+                {target === 'all' && '。将清除全部角色和分支的单独配置，统一使用新模型。'}
+                {isRole && '。已单独配置的分支不变。'}
+              </small>
+            )}
             {isRole && original.role_overrides[target] && (
               <label className="check-line">
                 <input
@@ -149,7 +187,7 @@ export default function ModelSwitcher({
                 恢复继承项目默认模型 · {original.default.model}
               </label>
             )}
-            {!inherit && (
+            {!batch && !inherit && (
               <PinEditor
                 key={target}
                 name="switch"
@@ -182,7 +220,7 @@ export default function ModelSwitcher({
                 </label>
                 <small className={interrupt ? 'effort-alert' : 'effort-note'}>
                   {interrupt
-                    ? '未返回的内容可能丢失。即使只切换一个角色，其他在途任务也会中断，重试可能重复消耗额度。'
+                    ? '未返回的内容可能丢失。即使只切换一个 Agent，其他在途任务也会中断，重试可能重复消耗额度。'
                     : run.status === 'PAUSING'
                       ? '继续等待当前调用收尾。暂停后，手动恢复时使用新配置。'
                       : '进行中的调用及其工具往返会继续，后续任务使用新配置。'}
@@ -197,6 +235,7 @@ export default function ModelSwitcher({
           )}
         </div>
         <footer>
+          {batch && <small className="spacer">待更新 {changes.length} 个 Agent</small>}
           <button type="button" className="ar-btn" disabled={busy} onClick={onClose}>
             取消
           </button>

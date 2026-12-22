@@ -64,6 +64,8 @@ def to_uri(root: Path, path: Path) -> str:
 
 def manifest_bytes(manifest: Manifest) -> bytes:
     data = Manifest.model_validate(manifest.model_dump()).model_dump(mode="json")
+    if not data["model_policy"]["branch_overrides"]:
+        del data["model_policy"]["branch_overrides"]
     # Keep the legacy schema when the mode can be inferred from the saved seconds.
     if manifest.execution.cli_timeout_mode == default_cli_timeout(
         manifest.execution.branch_timeout_seconds

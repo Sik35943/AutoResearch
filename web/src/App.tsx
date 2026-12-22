@@ -188,7 +188,14 @@ function Workspace({
           </button>
         </div>
       </div>
-      <TopControlBar project={project} run={run} execute={execute} busy={busy} refresh={refresh} />
+      <TopControlBar
+        project={project}
+        branches={tree?.nodes ?? []}
+        run={run}
+        execute={execute}
+        busy={busy}
+        refresh={refresh}
+      />
       {tab !== 4 && (
         <CurrentWork
           page={activity}

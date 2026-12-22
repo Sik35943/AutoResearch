@@ -130,6 +130,8 @@ def _register(root: Path) -> dict:
 
 @router.post("", status_code=201)
 def create(body: NewProject):
+    if body.model_policy.branch_overrides:
+        raise HTTPException(422, "请在项目建立分支后再指定分支模型。")
     workspace = config.load_config().default_workspace_dir
     slug = re.sub(r"[^\w.-]+", "-", body.name.strip()).strip(".-")[:100]
     if not slug:

@@ -136,7 +136,8 @@ async def test_live_parallel_settings_expand_then_drain_without_restart(root):
         assert state(db)["iteration"] == 4
 
 
-async def test_live_model_change_preserves_active_author_and_switches_new_calls(root):
+@pytest.mark.parametrize("per_branch", [False, True])
+async def test_live_model_change_preserves_active_author_and_switches_new_calls(root, per_branch):
     register_project(root)
     entered = asyncio.Event()
     release = asyncio.Event()
@@ -160,10 +161,16 @@ async def test_live_model_change_preserves_active_author_and_switches_new_calls(
     project = manifest.project_id
     base = f"/api/projects/{project}"
     old = manifest.model_policy.model_dump(mode="json")
-    new = {
-        **old,
-        "default": {"backend": "agy_cli", "model": "gemini-next", "reasoning_effort": "high"},
-    }
+    pin = {"backend": "agy_cli", "model": "gemini-next", "reasoning_effort": "high"}
+    new = {**old, "default": pin}
+    if per_branch:
+        new = {
+            **old,
+            "branch_overrides": {
+                "B-001": {"explorer": {**pin, "model": "next-a"}},
+                "B-002": {"explorer": pin},
+            },
+        }
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as api:
@@ -179,7 +186,10 @@ async def test_live_model_change_preserves_active_author_and_switches_new_calls(
             assert response.status_code == 200, response.text
             assert (await api.put(base + "/model-policy", json=payload)).status_code == 409
             assert not task.done()
-            assert load_manifest(root).model_policy.default.model == "gemini-next"
+            assert (
+                load_manifest(root).model_policy.for_role("explorer", "B-002").model
+                == "gemini-next"
+            )
         finally:
             release.set()
             await asyncio.wait_for(task, 6)
@@ -187,7 +197,7 @@ async def test_live_model_change_preserves_active_author_and_switches_new_calls(
             ("director", "pinned-1"),
             ("explorer", "pinned-1"),
             ("explorer", "gemini-next"),
-            ("director", "gemini-next"),
+            ("director", "pinned-1" if per_branch else "gemini-next"),
         ]
         assert "已手动切换模型" in (await api.get(base + "/activity")).text
     with closing(connect(root)) as db:
@@ -203,6 +213,218 @@ async def test_live_model_change_preserves_active_author_and_switches_new_calls(
             ).fetchone()[0]
             == 1
         )
+
+
+@pytest.mark.parametrize(
+    "native,remaining,after_tool", [(True, 95, False), (False, 1, False), (False, 95, True)]
+)
+async def test_switch_while_branch_quota_check_is_pending(
+    root, monkeypatch, native, remaining, after_tool
+):
+    manifest = load_manifest(root)
+    manifest.execution.codex_reserve_percent = 10
+    manifest.execution.max_iterations = 1
+    manifest.model_policy = {
+        "default": manifest.model_policy.default,
+        "role_overrides": {"director": {"backend": "http_api", "model": "guide"}},
+    }
+    (root / "manifest.yaml").write_bytes(manifest_bytes(manifest))
+    register_project(root)
+    base = f"/api/projects/{manifest.project_id}"
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def quota(cfg, pin):
+        if after_tool and len(backend.calls) == 1:
+            return 95  # Admit the first round before switching during the second preflight.
+        entered.set()
+        await release.wait()
+        return remaining
+
+    monkeypatch.setattr(progress, "subscription_remaining", quota)
+    tool = {"tool_call": {"name": "local_references", "input": "example"}}
+    backend = MockBackend([init("AB"), tool, done("A")] if after_tool else [init("AB"), done("A")])
+    backend.supports_native = native
+    app = create_app(backend=backend)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as api:
+        await api.post(base + "/run")
+        _, task, _ = app.state.jobs[manifest.project_id]
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            old = manifest.model_policy.model_dump(mode="json")
+            new = {
+                **old,
+                "branch_overrides": {
+                    "B-001": {"explorer": {"backend": "http_api", "model": "new"}}
+                },
+            }
+            response = await api.put(base + "/model-policy", json={"expected": old, "policy": new})
+            assert response.status_code == 200, response.text
+        finally:
+            release.set()
+            await asyncio.wait_for(task, 5)
+    expected = ["pinned-1", "pinned-1"] if after_tool else ["new"]
+    assert [s.model for s, req in backend.calls] == ["guide", *expected]
+    assert not any(req.native for _, req in backend.calls)
+    assert len(query(root, "SELECT seq FROM events WHERE event_type='QUOTA_CHECKED'")) == (
+        2 if after_tool else 0
+    )
+    assert query(root, "SELECT provenance_model FROM blackboard_cards") == [
+        {"provenance_model": expected[-1]}
+    ]
+
+
+async def test_manifest_write_failure_during_initialization_cannot_restore_old_policy(
+    root, monkeypatch
+):
+    from autoresearch.storage import db as storage
+
+    manifest = load_manifest(root)
+    register_project(root)
+    base = f"/api/projects/{manifest.project_id}"
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def seed(spec, req):
+        entered.set()
+        await release.wait()
+        return init("AB")
+
+    def locked(path, data):
+        raise PermissionError("manifest temporarily in use")
+
+    old = manifest.model_policy.model_dump(mode="json")
+    new = {**old, "default": {**old["default"], "model": "next"}}
+    app = create_app(backend=MockBackend(seed))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as api:
+        await api.post(base + "/run")
+        _, task, _ = app.state.jobs[manifest.project_id]
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            with monkeypatch.context() as patch:
+                patch.setattr(storage, "atomic_write", locked)
+                response = await api.put(
+                    base + "/model-policy", json={"expected": old, "policy": new}
+                )
+                assert response.status_code == 503
+                assert "已写入检查点" in response.text
+        finally:
+            release.set()
+            await asyncio.wait_for(task, 5)
+    assert len(app.state.backend.calls) == 1
+    with closing(connect(root)) as db:
+        assert state(db)["status"] == "PAUSED"
+        assert get_checkpoint(db, "policy") == new
+    assert load_manifest(root).model_policy.model_dump(mode="json") == new
+
+
+async def test_batch_agent_pins_route_parallel_branches_and_their_reviews(root, monkeypatch):
+    # Start with a pre-branch-policy checkpoint, then configure two siblings differently.
+    manifest = load_manifest(root)
+    manifest.execution.agy_reserve_percent = 5
+    (root / "manifest.yaml").write_bytes(manifest_bytes(manifest))
+    old = manifest.model_policy.model_dump(mode="json")
+    old.pop("branch_overrides")
+    with closing(connect(root)) as db:
+        checkpoint(db, "policy", old)
+
+    def seed(spec, req):
+        Runner(root).pause()
+        return init()
+
+    assert (await runner(root, MockBackend(seed)).run())["status"] == "PAUSED"
+    register_project(root)
+    base = f"/api/projects/{manifest.project_id}"
+    common = {"backend": "http_api", "model": "shared", "reasoning_effort": "medium"}
+    author = {"backend": "agy_cli", "model": "agent-a", "reasoning_effort": "high"}
+    policy = {
+        **old,
+        "role_overrides": {"explorer": common, "director": {**common, "model": "guide"}},
+        "branch_overrides": {
+            "B-001": {"explorer": author, "critic": {**common, "model": "review-a"}},
+            "B-002": {
+                "explorer": {**common, "model": "agent-b"},
+                "harvester": {**common, "model": "salvage-b"},
+            },
+        },
+    }
+    with TestClient(create_app()) as api:
+        url = base + "/model-policy"
+        response = api.put(url, json={"expected": old, "policy": policy})
+        assert response.status_code == 200, response.text
+        saved = response.json()
+        assert api.put(url, json={"expected": old, "policy": old}).status_code == 409
+        event = api.get(base + "/activity").json()["items"][0]
+        assert "B-001 · 探索" in event["report"] and "review-a" in event["report"]
+        assert "B-002 · 成果回收" in event["report"]
+    with closing(connect(root)) as db:
+        assert get_checkpoint(db, "policy") == saved
+    assert load_manifest(root).model_policy.model_dump(mode="json") == saved
+
+    checks = []
+    started = set()
+    ready = asyncio.Event()
+    proof = "assert 2 + 2 == 4"
+
+    async def quota(cfg, pin):
+        checks.append(pin.model_dump())
+        return 90
+
+    async def script(spec, req):
+        if req.role == "explorer":
+            started.add(req.branch_id)
+            if len(started) == 3:
+                ready.set()
+            await ready.wait()
+            if req.branch_id == "B-001":
+                assert req.native
+                return "A finite identity.\n" + proof
+            assert not req.native
+            if req.branch_id == "B-002":
+                return {"outcome": "DEAD_END", "summary_markdown": "blocked"}
+            return done("C")
+        if req.role == "organizer":
+            answer = done("A")
+            answer["candidate_cards"][0].update(tier="L2", repro_script=proof)
+            return answer
+        if req.role == "critic":
+            return {"verdict": "PROMOTE_L2", "reason": "exact"}
+        if req.role == "harvester":
+            return {"candidate_cards": done("B")["candidate_cards"]}
+        assert req.role == "director"
+        return {"completed": True, "summary_markdown": "done"}
+
+    monkeypatch.setattr(progress, "subscription_remaining", quota)
+    backend = MockBackend(script)
+    backend.supports_native = True
+    result = await asyncio.wait_for(runner(root, backend).resume(), 12)
+    assert result["status"] == "COMPLETED", result
+    assert checks == [author, author]
+    assert {(req.branch_id, req.role): pin.model for pin, req in backend.calls} == {
+        ("B-001", "explorer"): "agent-a",
+        ("B-001", "organizer"): "agent-a",
+        ("B-001", "critic"): "review-a",
+        ("B-002", "explorer"): "agent-b",
+        ("B-002", "harvester"): "salvage-b",
+        ("B-003", "explorer"): "shared",
+        (None, "director"): "guide",
+    }
+    cards = {c["title"]: c for c in query(root, "SELECT * FROM blackboard_cards")}
+    assert cards["A"]["verification_evidence"]["critic"]["model"] == "review-a"
+    assert {key: c["provenance_model"] for key, c in cards.items()} == {
+        "A": "agent-a",
+        "B": "salvage-b",
+        "C": "shared",
+    }
+    with TestClient(create_app()) as api:
+        cleared = {**saved, "branch_overrides": {}}
+        assert api.put(url, json={"expected": saved, "policy": cleared}).status_code == 200
+        assert "继承角色设置" in api.get(base + "/activity").json()["items"][0]["report"]
+    assert load_manifest(root).model_policy.for_role("explorer", "B-001").model == "shared"
 
 
 async def test_horizontal_and_vertical_work_while_siblings_are_still_running(root):

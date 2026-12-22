@@ -1,4 +1,4 @@
-from typing import Literal, Self, get_args
+from typing import Annotated, Literal, Self, get_args
 from uuid import uuid4
 
 from pydantic import Field, PositiveFloat, PositiveInt, StrictBool, field_validator, model_validator
@@ -36,11 +36,16 @@ class RoleOverrides(Record, frozen=True):
     literature: ModelPinSpec | None = None
 
 
+BranchRole = Literal["explorer", "synthesizer", "critic", "harvester"]
+BranchPins = Annotated[dict[BranchRole, ModelPinSpec], Field(min_length=1)]
+
+
 class ModelPolicy(Record, frozen=True):
     strict_pin: Literal[True] = True
     halt_on_error: Literal[True] = True
     default: ModelPinSpec
     role_overrides: RoleOverrides = Field(default_factory=RoleOverrides)
+    branch_overrides: dict[Identifier, BranchPins] = Field(default_factory=dict)
 
     @field_validator("strict_pin", "halt_on_error", mode="before")
     @classmethod
@@ -49,9 +54,11 @@ class ModelPolicy(Record, frozen=True):
             raise ValueError("model pinning and fail-fast halt must be true")
         return True
 
-    def for_role(self, role: str) -> ModelPinSpec:
+    def for_role(self, role: str, branch_id: str | None = None) -> ModelPinSpec:
         if role not in RoleOverrides.model_fields:
             raise ValueError(f"unknown role: {role}")
+        if branch_id and (pin := self.branch_overrides.get(branch_id, {}).get(role)):
+            return pin
         return getattr(self.role_overrides, role) or self.default
 
 
@@ -107,9 +114,17 @@ class Manifest(Record):
     @model_validator(mode="after")
     def check_stop_condition(self) -> Self:
         pins = self.model_policy
-        persistent = pins.default.reasoning_effort == "persistent" or any(
-            pins.for_role(role).reasoning_effort == "persistent"
-            for role in RoleOverrides.model_fields
+        persistent = (
+            pins.default.reasoning_effort == "persistent"
+            or any(
+                pins.for_role(role).reasoning_effort == "persistent"
+                for role in RoleOverrides.model_fields
+            )
+            or any(
+                pin.reasoning_effort == "persistent"
+                for overrides in pins.branch_overrides.values()
+                for pin in overrides.values()
+            )
         )
         if persistent and not any(item.strip() for item in self.problem.success_criteria):
             raise ValueError("选择 persistent 时，请填写至少一条可验证的验收标准。")

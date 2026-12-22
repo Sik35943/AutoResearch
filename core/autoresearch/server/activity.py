@@ -62,6 +62,17 @@ def _milestone(event):
                 edits.append(
                     f"{names.get(role, role)} {label(old or previous['default'])} → {label(pin) if pin else '继承默认'}"
                 )
+        for bid in info.get("branches", []):
+            before = previous["branch_overrides"].get(bid, {})
+            after = current["branch_overrides"].get(bid, {})
+            for role in sorted(before.keys() | after.keys()):
+                if before.get(role) == after.get(role):
+                    continue
+                old = (
+                    before.get(role) or previous["role_overrides"].get(role) or previous["default"]
+                )
+                target = label(after[role]) if role in after else "继承角色设置"
+                edits.append(f"{bid} · {names[role]} {label(old)} → {target}")
         text = "，".join(edits) + (" · 中断后续跑" if info["restart"] else "")
     if kind == "STEP_COMMITTED":
         text = f"第 {info.get('iteration', '')} 步"

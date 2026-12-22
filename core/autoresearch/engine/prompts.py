@@ -16,7 +16,7 @@ from ..tools.registry import ToolCall, allowed_tools, use_tool
 from . import native
 from .activity import CallTrace, assignment, usage_from
 from .guardrails import clean, get_checkpoint
-from .progress import Progress
+from .progress import PinChanged, Progress
 from .scheduler import validate_lineage
 
 PROMPTS = {
@@ -104,11 +104,11 @@ class Context:
     result_pins: dict[str, ModelPinSpec] = field(default_factory=dict, init=False)
     invocation_pin: ModelPinSpec | None = field(default=None, init=False)
 
-    def restore_pin(self, role, record):
+    def restore_pin(self, role, record, branch_id):
         if record.get("pin"):
             self.result_pins[role] = ModelPinSpec.model_validate(record["pin"])
         elif role != "organizer" and (old := get_checkpoint(self.db, "original_policy")):
-            self.result_pins[role] = ModelPolicy.model_validate(old).for_role(role)
+            self.result_pins[role] = ModelPolicy.model_validate(old).for_role(role, branch_id)
 
     async def ask(
         self,
@@ -120,9 +120,20 @@ class Context:
         *,
         organize_for: str | None = None,
     ):
+        index = self.progress.index if self.progress else 0
+        while True:
+            try:
+                return await self._ask(role, data, schema, workdir, branch_id, organize_for)
+            except PinChanged:
+                # Repeat protocol selection as well as preflight. An unadmitted
+                # structured call must not consume a slot in the replay sequence.
+                if self.progress:
+                    self.progress.index = index
+
+    async def _ask(self, role, data, schema, workdir, branch_id, organize_for):
         self.role = organize_for or role
         policy = self.manifest.model_policy
-        spec = policy.for_role(self.role)
+        spec = policy.for_role(self.role, branch_id)
         self.invocation_pin = spec
         self.result_pins[role] = spec
         if native.enabled(self, role, branch_id):
@@ -152,7 +163,7 @@ Available tools: """
         progress = self.progress
         record = progress.call(role, branch_id, schema, data) if progress else {"history": []}
         if "answer" in record:
-            self.restore_pin(role, record)
+            self.restore_pin(role, record, branch_id)
             return schema.model_validate(record["answer"])
         if organize_for in ("explorer", "synthesizer", "director"):
             # Supply IDs only to the editor, without changing the saved report's cache key.
@@ -169,6 +180,7 @@ Available tools: """
             trace = None
             req = AgentInvocation(
                 role=role,
+                branch_id=branch_id,
                 organize_for=organize_for,
                 system_prompt=prompt,
                 prompt=json.dumps({**data, "tool_results": history}, ensure_ascii=False),
@@ -196,7 +208,7 @@ Available tools: """
                         if b.get("summary")
                     ]
                 call_id = await (progress or Progress(self, None)).admit(
-                    role, branch_id, spec, task, briefs
+                    role, branch_id, spec, task, briefs, continuation=bool(history)
                 )
                 trace = CallTrace(self, call_id, role, branch_id)
                 try:

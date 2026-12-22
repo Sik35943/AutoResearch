@@ -80,6 +80,49 @@ def test_model_switch_rejects_invalid_or_stale_edits(capsule, manifest):
         assert api.put(url, json=data).status_code == 409
 
 
+def test_branch_pins_must_target_an_existing_agent_and_stay_project_local(capsule, manifest, topic):
+    from contextlib import closing
+
+    from autoresearch.config import register_project
+    from autoresearch.engine.guardrails import get_checkpoint
+    from autoresearch.models.tree import BranchNode
+    from autoresearch.server.app import create_app
+    from autoresearch.storage.capsule import insert_branch
+    from autoresearch.storage.db import connect, transaction
+
+    with closing(connect(capsule)) as db, transaction(db):
+        insert_branch(
+            capsule,
+            db,
+            BranchNode(
+                id="B-001", title="A", hypothesis="A", niche_tag="A", epistemic_move="TOY_PROBE"
+            ),
+        )
+    register_project(capsule)
+    url = f"/api/projects/{manifest.project_id}/model-policy"
+    old = topic["model_policy"]
+    pin = {**old["default"], "model": "changed"}
+    with TestClient(create_app()) as api:
+        for overrides in [
+            {"B-100": {"explorer": pin}},
+            {"B-001": {}},
+            {"B-001": {"director": pin}},
+            {"B-001": {"synthesizer": pin}},
+            {"B-001": {"critic": {**pin, "reasoning_effort": "persistent"}}},
+        ]:
+            policy = {**old, "default": pin, "branch_overrides": overrides}
+            assert api.put(url, json={"expected": old, "policy": policy}).status_code == 422
+        policy = {**old, "branch_overrides": {"B-001": {"explorer": pin}}}
+        assert api.put("/api/system/model-defaults", json=policy).status_code == 422
+        assert api.post(PROJECTS, json={**topic, "model_policy": policy}).status_code == 422
+    assert load_manifest(capsule).model_policy == manifest.model_policy
+    with closing(connect(capsule)) as db:
+        assert get_checkpoint(db, "policy") is None
+        assert not db.execute(
+            "SELECT 1 FROM events WHERE event_type='MODEL_POLICY_CHANGED'"
+        ).fetchone()
+
+
 def test_machine_model_defaults_are_isolated(client, topic, tmp_path, monkeypatch):
     path = "/api/system/model-defaults"
     assert _success(client.get(path)) is None

@@ -45,6 +45,7 @@ class BackendError(Exception):
 
 class AgentInvocation(BaseModel):
     role: str
+    branch_id: str | None = None
     prompt: str
     system_prompt: str
     workdir: Path

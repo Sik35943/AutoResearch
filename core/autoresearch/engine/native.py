@@ -19,7 +19,7 @@ from ..storage.db import atomic_write, emit, stage_write, transaction
 from ..tools.registry import ToolCall, allowed_tools, use_tool
 from .activity import CallTrace, assignment, usage_from
 from .guardrails import checkpoint, clean, get_checkpoint
-from .progress import Progress
+from .progress import PinChanged, Progress
 from .scheduler import validate_lineage
 
 NATIVE_ROLES = {"explorer", "synthesizer", "director", "harvester", "manuscript"}
@@ -72,7 +72,7 @@ def enabled(ctx, role, branch_id=None):
         if saved.get("report_uri"):
             # Finish organizing an archived CLI report even after switching to HTTP.
             return True
-    pin = ctx.manifest.model_policy.for_role(role)
+    pin = ctx.manifest.model_policy.for_role(role, branch_id)
     if pin.backend not in {"codex_cli", "agy_cli"}:
         return False
     # Injected adapters must explicitly implement the native session contract.
@@ -218,6 +218,7 @@ def _archive(ctx, role, bid, record, trace, text):
     with transaction(ctx.db):
         stage_write(ctx.db, resolve_uri(ctx.root, uri), text.encode())
         record.update(report_uri=uri, sha256=hashlib.sha256(text.encode()).hexdigest())
+        ctx.progress.record_author(role, bid, record)
         ctx.progress.persist()
         ctx.progress.budget.save()
         trace.finish(report=text)
@@ -280,7 +281,7 @@ def _organizer_input(ctx, record, work, role, data):
 
 async def _research(ctx, role, data, work, bid, record, instructions):
     policy = ctx.manifest.model_policy
-    pin = policy.for_role(role)
+    pin = policy.for_role(role, bid)
     progress = ctx.progress or Progress(ctx, None)
     persistent = role in RESEARCHERS
     sid, moved = _session(ctx, bid, pin) if persistent else (None, False)
@@ -330,6 +331,7 @@ async def _research(ctx, role, data, work, bid, record, instructions):
             emit(ctx.db, "TOOL_USED", {"name": tool.name}, bid, role)
         req = AgentInvocation(
             role=role,
+            branch_id=bid,
             native=True,
             session_id=sid,
             workdir=work,
@@ -355,7 +357,14 @@ async def _research(ctx, role, data, work, bid, record, instructions):
             if data.get("step") == "REVIEW"
             else []
         )
-        call_id = await progress.admit(role, bid, pin, clean(task, ctx.root, ctx.config), briefs)
+        call_id = await progress.admit(
+            role,
+            bid,
+            pin,
+            clean(task, ctx.root, ctx.config),
+            briefs,
+            continuation=bool(record["results"]),
+        )
         trace = CallTrace(ctx, call_id, role, bid)
 
         def bind(value):
@@ -439,9 +448,16 @@ async def execute(ctx, role, data, schema, work, bid, instructions):
     records = ctx.progress.step.setdefault("research", {})
     record = records.setdefault(key, {"results": []})
     if not record.get("report_uri"):
-        await _research(ctx, role, data, work, bid, record, instructions)
+        try:
+            await _research(ctx, role, data, work, bid, record, instructions)
+        except PinChanged:
+            # No CLI call was sent. Leave no native marker if the new pin uses HTTP.
+            del records[key]
+            if not records:
+                del ctx.progress.step["research"]
+            raise
     else:
-        ctx.restore_pin(role, record)
+        ctx.restore_pin(role, record, bid)
     if "files" not in record:
         _save_files(ctx, role, bid, work, record)
     if role in RESEARCHERS:

@@ -9,7 +9,7 @@ import {
   RotateCcw,
   TriangleAlert,
 } from 'lucide-react'
-import type { Project, RunState } from '../types'
+import type { Branch, Project, RunState } from '../types'
 import { labels, roles } from './ProjectLauncher'
 import ModelSwitcher from './ModelSwitcher'
 import BudgetFields, { readLimits } from './BudgetFields'
@@ -43,12 +43,14 @@ export function activeRun(s: RunState) {
 }
 export default function TopControlBar({
   project: p,
+  branches,
   run,
   busy,
   execute,
   refresh,
 }: {
   project: Project
+  branches: Branch[]
   run: RunState
   busy: boolean
   execute: (a: string) => void
@@ -132,6 +134,14 @@ export default function TopControlBar({
                   : '继承默认'}
               </p>
             ))}
+            {Object.entries(p.model_policy.branch_overrides ?? {}).map(([id, pins]) =>
+              Object.entries(pins).map(([role, override]) => (
+                <p key={id + '/' + role}>
+                  {id} · {roles[role as keyof typeof roles]} · {override.backend} / {override.model}{' '}
+                  {override.reasoning_effort}
+                </p>
+              )),
+            )}
             <hr />
             <p>
               Codex 预留 {limits.codex_reserve_percent}% · Antigravity 预留{' '}
@@ -196,6 +206,7 @@ export default function TopControlBar({
       {switching && (
         <ModelSwitcher
           project={p}
+          branches={branches}
           run={run}
           onClose={() => setSwitching(false)}
           onSaved={(message) => {

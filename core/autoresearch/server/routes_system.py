@@ -48,6 +48,8 @@ def model_defaults(response: Response) -> ModelPolicy | None:
 
 @router.put("/model-defaults")
 def save_model_defaults(policy: ModelPolicy) -> ModelPolicy:
+    if policy.branch_overrides:
+        raise HTTPException(422, "分支模型只适用于当前项目，不能保存为本机默认配置。")
     path = _defaults_file()
     with FileLock(str(path) + ".lock"):
         atomic_write(path, policy.model_dump_json(indent=2).encode())

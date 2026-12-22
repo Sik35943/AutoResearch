@@ -296,20 +296,37 @@ async def test_pause_does_not_start_organizer(native_project, tmp_path):
     assert [c["role"] for c in calls(tmp_path)[3:]] == ["organizer", "critic"]
 
 
-async def test_switch_after_archiving_reuses_report_and_preserves_author(native_project, tmp_path):
+@pytest.mark.parametrize("per_branch", [False, True])
+async def test_switch_after_archiving_reuses_report_and_preserves_author(
+    native_project, tmp_path, per_branch
+):
     (tmp_path / "pause").touch()
     root = native_project
     register_project(root)
     assert (await Runner(root).run())["status"] == "PAUSED"
     manifest = load_manifest(root)
     old = manifest.model_policy.model_dump(mode="json")
-    new = {**old, "default": {"backend": "http_api", "model": "new-editor"}}
+    pin = {"backend": "http_api", "model": "new-editor"}
+    new = (
+        {**old, "branch_overrides": {"B-001": {"explorer": pin}}}
+        if per_branch
+        else {**old, "default": pin}
+    )
     with TestClient(create_app()) as client:
         response = client.put(
             f"/api/projects/{manifest.project_id}/model-policy",
             json={"expected": old, "policy": new},
         )
         assert response.status_code == 200, response.text
+    # An unsuccessful editor retry cannot transfer authorship to the new pin.
+    failed = MockBackend(["not JSON"])
+    assert (await Runner(root, failed).resume())["status"] == "PAUSED_ON_ERROR"
+    assert [(s.model, r.role) for s, r in failed.calls] == [("new-editor", "organizer")]
+    with closing(connect(root)) as db:
+        assert (
+            db.execute("SELECT provenance_model FROM branches WHERE id='B-001'").fetchone()[0]
+            == "agent"
+        )
     backend = MockBackend(
         [
             {

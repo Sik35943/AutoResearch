@@ -540,6 +540,25 @@ summary:focus-visible {
 }
 .switch-dialog .model-preferences {
   min-inline-size: 0;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.agent-picker .ar-row {
+  margin: 10px 0;
+  flex-wrap: wrap;
+}
+.agent-picker .ar-btn {
+  min-height: 29px;
+  font-size: 12px;
+  padding: 0 9px;
+  gap: 3px;
+}
+.agent-pin {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.agent-pin .check-line {
+  margin-top: 8px;
 }
 .pin-fields {
   display: grid;
@@ -628,6 +647,9 @@ summary:focus-visible {
   border-radius: 10px;
   width: max-content;
   max-width: 75vw;
+  max-height: 60dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
   border: 1px solid var(--line);
   box-shadow: 0 12px 48px #2523641f;
   font-size: 13px;

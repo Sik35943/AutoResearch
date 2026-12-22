@@ -11,7 +11,7 @@ from filelock import FileLock
 
 from ..config import load_config
 from ..models.blackboard import BlackboardCard, DependencyEdge, WantItem
-from ..models.tree import BranchNode
+from ..models.tree import BranchNode, research_role
 from ..models.verdicts import (
     AxiomInitOutput,
     BranchProposal,
@@ -305,16 +305,14 @@ def _sync_active(db):
 def _claim(ctx, branch):
     db = ctx.db
     bid = branch["id"]
-    role = "synthesizer" if branch["epistemic_move"] == "SYNTHESIS" else "explorer"
-    pin = ctx.manifest.model_policy.for_role(role)
+    role = research_role(branch["epistemic_move"])
+    pin = ctx.manifest.model_policy.for_role(role, bid)
     with transaction(db):
         ctx.progress.check()
         ctx.progress.start("branch", bid)
-        db.execute(
-            """UPDATE branches SET status='ACTIVE',provenance_backend=?,provenance_model=?,
-                  updated_at=? WHERE id=?""",
-            (pin.backend, pin.model, utcnow(), bid),
-        )
+        # A resumed step may only need an organizer or critic. Its author
+        # remains the one recorded with the saved report or answer.
+        db.execute("UPDATE branches SET status='ACTIVE',updated_at=? WHERE id=?", (utcnow(), bid))
         _sync_active(db)
         emit(db, "STEP_STARTED", pin.model_dump(), bid, role)
 
@@ -322,7 +320,7 @@ def _claim(ctx, branch):
 async def _step(ctx, branch, budget):
     db = ctx.db
     bid = branch["id"]
-    role = "synthesizer" if branch["epistemic_move"] == "SYNTHESIS" else "explorer"
+    role = research_role(branch["epistemic_move"])
     ctx.progress.check()
     notes = _draft(ctx, branch)
     past = notes.read_text(encoding="utf8")

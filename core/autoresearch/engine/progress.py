@@ -15,6 +15,10 @@ class Drain(Exception):
     """The next dispatch was declined. All previous calls have returned."""
 
 
+class PinChanged(Exception):
+    """A manual switch superseded a quota check before the first dispatch."""
+
+
 async def subscription_remaining(cfg, spec):
     if spec.backend == "agy_cli":
         return await agy_remaining(AgyCLI(**cfg.model_dump()), spec.model)
@@ -86,7 +90,7 @@ class Progress:
         if reason := self.budget.limit(current["iteration"]):
             raise Drain(reason)
 
-    async def admit(self, role, branch_id, spec, task="", briefs=None):
+    async def admit(self, role, branch_id, spec, task="", briefs=None, *, continuation=False):
         self.check(role, branch_id)
         execution = self.ctx.manifest.execution
         threshold = {
@@ -97,6 +101,12 @@ class Progress:
         if threshold and cfg.auth_mode == "subscription":
             remaining = await subscription_remaining(cfg, spec)
             self.check()
+            # Only a call already sent to the backend owns its later tool rounds.
+            if (
+                not continuation
+                and self.ctx.manifest.model_policy.for_role(self.ctx.role, branch_id) != spec
+            ):
+                raise PinChanged
             with transaction(self.db):
                 checkpoint(self.db, "quota_remaining", remaining)
                 checkpoint(self.db, "quota_backend", spec.backend)
@@ -146,8 +156,16 @@ class Progress:
         calls.append(record)
         return record
 
+    def record_author(self, role, branch_id, record):
+        if role in {"explorer", "synthesizer"} and (pin := record.get("pin")):
+            self.db.execute(
+                "UPDATE branches SET provenance_backend=?,provenance_model=? WHERE id=?",
+                (pin["backend"], pin["model"], branch_id),
+            )
+
     def save(self, role, branch_id, record):
         with transaction(self.db):
+            self.record_author(role, branch_id, record)
             self.persist()
             self.budget.save()
             emit(self.db, "AGENT_CHECKPOINT", {"complete": "answer" in record}, branch_id, role)

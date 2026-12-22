@@ -67,6 +67,7 @@ export interface Project {
     strict_pin: true
     halt_on_error: true
     role_overrides: Record<string, ModelPin | null>
+    branch_overrides?: Record<string, Record<string, ModelPin>>
   }
   execution: Limits & {
     enabled_tools: Record<string, boolean | string>
