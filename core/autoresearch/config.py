@@ -57,6 +57,7 @@ class ToolConfig(Record):
     max_parallel_workers: int = Field(
         default_factory=lambda: max(1, min(2, (os.cpu_count() or 1) // 2)), ge=1, le=128
     )
+    machine_budget_caps: dict[str, float] = Field(default_factory=dict)
 
 
 class RecentProject(Record):

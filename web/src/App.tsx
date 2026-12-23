@@ -12,6 +12,7 @@ import {
   Network,
   LoaderCircle,
   MessagesSquare,
+  ShieldCheck,
 } from 'lucide-react'
 import ResearchActivity, {
   CurrentWork,
@@ -27,6 +28,7 @@ import BlackboardView from './components/BlackboardView'
 import ReferencesPanel from './components/ReferencesPanel'
 import ArtifactsPanel from './components/ArtifactsPanel'
 import SettingsModal from './components/SettingsModal'
+import V2ControlPlaneView from './components/V2ControlPlaneView'
 import { api, useEvents } from './api'
 import type { Board, Doctor, Project, ResearchEvent, Tree } from './types'
 
@@ -36,6 +38,7 @@ const tabs = [
   { label: '参考文献', Icon: BookOpen },
   { label: '研究产物', Icon: Files },
   { label: '研究动态', Icon: MessagesSquare },
+  { label: '责任与证据', Icon: ShieldCheck },
 ]
 
 function Workspace({
@@ -291,6 +294,7 @@ function Workspace({
             select={setNode}
           />
         )}
+        {tab === 5 && <V2ControlPlaneView projectId={id} revision={rev} />}
       </div>
       {showLogs && (
         <section className="ar-events">

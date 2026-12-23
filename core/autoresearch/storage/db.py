@@ -24,12 +24,17 @@ def encode_row(values: dict) -> dict:
 
 def decode_row(row: sqlite3.Row) -> dict:
     return {
-        k.removesuffix("_json"): json.loads(v) if k.endswith("_json") else v
+        k.removesuffix("_json"): json.loads(v) if (k.endswith("_json") and v is not None) else v
         for k, v in dict(row).items()
     }
 
 
+CURRENT_DB_VERSION = 2
+
+
 def connect(root: Path) -> sqlite3.Connection:
+    from .migrations import ensure_v2_bootstrap, execute_v2_schema, migrate_v1_to_v2
+
     path = root / "state.sqlite"
     for candidate in (path, root / "state.sqlite-wal", root / "state.sqlite-shm"):
         if candidate.is_symlink() or candidate.is_junction():
@@ -44,16 +49,31 @@ def connect(root: Path) -> sqlite3.Connection:
             PRAGMA trusted_schema = OFF;
         """)
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version > 1:
+        if version > CURRENT_DB_VERSION:
             raise ValueError("unsupported database version")
         if version == 0:
-            db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA.read_text(encoding="utf8"))
-            db.execute(
-                "INSERT OR IGNORE INTO run_state(id,status,updated_at) VALUES(1,'IDLE',?)",
-                (utcnow(),),
-            )
-            db.execute("PRAGMA user_version=1")
-            db.commit()
+            db.executescript(SCHEMA.read_text(encoding="utf8"))
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                execute_v2_schema(db)
+                db.execute(
+                    "INSERT OR IGNORE INTO run_state(id,status,updated_at) VALUES(1,'IDLE',?)",
+                    (utcnow(),),
+                )
+                ensure_v2_bootstrap(db, root)
+                db.execute(f"PRAGMA user_version={CURRENT_DB_VERSION}")
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
+        elif version == 1:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                migrate_v1_to_v2(db, root)
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
         flush_files(db)
     except BaseException:
         db.close()

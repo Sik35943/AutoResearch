@@ -33,6 +33,7 @@ const actions: Record<string, string> = {
   explorer: '探索',
   harvester: '成果回收',
   director: '研究指导',
+  scope_lead: '方向负责人决策',
   synthesizer: '综合',
   python_sandbox: 'Python 验证',
   local_references: '文献检索',
@@ -156,6 +157,15 @@ export default function TopControlBar({
           <i className={'dot ' + run.status} />
           {labels[run.status]}
         </span>
+        {p.execution.architecture?.mode && (
+          <span className="v2-badge" title="当前课题编排架构模式">
+            {p.execution.architecture.mode === 'v2_hierarchical'
+              ? 'V2·分层'
+              : p.execution.architecture.mode === 'v2_planner'
+                ? 'V2·规划'
+                : 'V1·兼容'}
+          </span>
+        )}
         <span className="timer" title="成功提交一次分支步骤计为一次迭代">
           已提交 {run.iteration} 步
         </span>

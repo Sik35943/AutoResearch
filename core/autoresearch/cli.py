@@ -34,6 +34,24 @@ def _parser() -> argparse.ArgumentParser:
     new.add_argument("--max-wall-hours", type=float)
     new.add_argument("--reserve-percent", type=int, default=10)
     new.add_argument("--no-exa", action="store_true", help="Disable online literature lookup")
+    new.add_argument(
+        "--architecture",
+        choices=("v2_hierarchical", "v2_planner", "v1_legacy"),
+        default="v2_hierarchical",
+        help="Orchestration architecture mode",
+    )
+
+    migrate = commands.add_parser(
+        "migrate", help="Create a verified backup and upgrade a V1 capsule to V2"
+    )
+    migrate.add_argument("project", type=Path, help="Path to an existing .arproj directory")
+    migrate.add_argument(
+        "--mode",
+        choices=("v2_hierarchical", "v2_planner"),
+        default="v2_hierarchical",
+        help="Target V2 orchestration mode",
+    )
+    migrate.add_argument("--backup", type=Path, help="Optional output path for the V1 backup ZIP")
 
     for command, description in (
         ("run", "Run a capsule in the foreground"),
@@ -110,7 +128,9 @@ def _new(args: argparse.Namespace) -> Path:
             "codex_reserve_percent": args.reserve_percent,
             "agy_reserve_percent": args.reserve_percent,
             "enabled_tools": {"exa_search": not args.no_exa},
+            "architecture": {"mode": args.architecture},
         },
+        schema_version=1 if args.architecture == "v1_legacy" else 2,
     )
     workspace = args.workspace or load_config().default_workspace_dir
     target = resolve_uri(workspace.expanduser(), f"capsule://{name}.arproj")
@@ -128,6 +148,12 @@ def _dispatch(args: argparse.Namespace) -> int:
         print(json.dumps(asyncio.run(doctor()), indent=2, ensure_ascii=False))
     elif args.command == "new":
         print(_new(args))
+    elif args.command == "migrate":
+        from autoresearch.storage.migrations import backup_and_upgrade_capsule
+
+        root = args.project.expanduser().resolve()
+        report = backup_and_upgrade_capsule(root, target_mode=args.mode, backup_path=args.backup)
+        print(json.dumps(report, indent=2, ensure_ascii=False))
     else:
         from autoresearch.storage.capsule import open_capsule, pack_capsule
 

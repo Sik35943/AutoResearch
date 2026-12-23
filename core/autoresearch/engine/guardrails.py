@@ -19,13 +19,34 @@ def checkpoint(db, key, value):
     db.execute("INSERT OR REPLACE INTO checkpoints VALUES(?,?)", (key, json.dumps(value)))
 
 
+def get_policy_version(db) -> int:
+    return int(get_checkpoint(db, "policy_version", 1))
+
+
+def bump_policy_version(db) -> int:
+    version = get_policy_version(db) + 1
+    checkpoint(db, "policy_version", version)
+    return version
+
+
+def get_run_epoch(db) -> int:
+    return int(get_checkpoint(db, "run_epoch", 0))
+
+
+def bump_run_epoch(db) -> int:
+    epoch = get_run_epoch(db) + 1
+    checkpoint(db, "run_epoch", epoch)
+    return epoch
+
+
 def verify_policy(ctx):
     policy = ctx.manifest.model_policy
     saved = get_checkpoint(ctx.db, "policy")
     current = policy.model_dump(mode="json")
     if saved is not None:
-        # Older checkpoints predate literature and branch-specific pins.
+        # Older checkpoints predate literature, scope_lead and branch-specific pins.
         saved["role_overrides"].setdefault("literature", None)
+        saved["role_overrides"].setdefault("scope_lead", None)
         saved.setdefault("branch_overrides", {})
     if saved is not None and saved != current:
         pin = saved["default"]

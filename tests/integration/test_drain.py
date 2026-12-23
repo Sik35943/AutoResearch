@@ -50,6 +50,8 @@ NEXT = {"outcome": "CONTINUE", "summary_markdown": "next step"}
 
 @pytest.fixture
 def root(tmp_path, manifest):
+    # Legacy V1 orchestration regression test
+    manifest.execution.architecture.mode = "v1_legacy"
     manifest.execution.enabled_tools.exa_search = False
     manifest.execution.max_iterations = 1
     return create_capsule(tmp_path / "project.arproj", manifest)

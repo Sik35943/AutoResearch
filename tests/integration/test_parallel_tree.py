@@ -63,6 +63,8 @@ def done(label):
 
 @pytest.fixture
 def root(tmp_path, manifest):
+    # Legacy V1 orchestration regression test
+    manifest.execution.architecture.mode = "v1_legacy"
     manifest.execution.enabled_tools.exa_search = False
     return create_capsule(tmp_path / "tree.arproj", manifest)
 

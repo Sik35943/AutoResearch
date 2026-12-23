@@ -124,6 +124,8 @@ def native_project(request, tmp_path, monkeypatch, manifest):
     manifest.model_policy = {
         "default": {"backend": request.param, "model": "agent", "reasoning_effort": "medium"}
     }
+    # Legacy V1 orchestration regression test
+    manifest.execution.architecture.mode = "v1_legacy"
     manifest.execution.enabled_tools.exa_search = False
     manifest.execution.max_iterations = 1
     return create_capsule(tmp_path / "trial.arproj", manifest)

@@ -97,7 +97,16 @@ def _check_evidence(root, card):
 
 def promote_card(root: Path, db: Connection, card: BlackboardCard, dependencies=()):
     """Called by the engine only after sandbox and fresh critic approval."""
+    from ..engine.evidence import check_claim_usable, get_claim
+
     _check_evidence(root, card)
+    for edge in dependencies:
+        if edge.relation in ("USES", "EXTENDS") and get_claim(db, edge.depends_on_id) is not None:
+            usable, reasons = check_claim_usable(db, edge.depends_on_id)
+            if not usable:
+                raise ValueError(
+                    f"Cannot promote {card.id}: premise {edge.depends_on_id} is not usable ({reasons})"
+                )
     _write_card(root, db, card, dependencies)
 
 

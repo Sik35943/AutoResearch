@@ -52,6 +52,7 @@ def allowed_tools(config: MachineConfig, execution: Execution, role: str) -> lis
     allowed = {
         "literature": [],
         "director": ["exa_search", "local_references"],
+        "scope_lead": ["exa_search", "local_references"],
         "manuscript": ["latex_compile", "local_references"],
         "critic": ["python_sandbox", "z3", "lean4"],
     }.get(role, ["python_sandbox", "exa_search", "local_references", "lean4", "z3"])

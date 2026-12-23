@@ -49,6 +49,7 @@ type Props = {
 }
 export const roles = {
   director: '研究指导',
+  scope_lead: '方向负责人',
   explorer: '探索',
   critic: '独立评审',
   harvester: '成果回收',
@@ -432,6 +433,11 @@ function ProjectForm({
             execution: {
               ...readLimits(form),
               enabled_tools: { exa_search: form.has('exa') },
+              architecture: {
+                mode: value('architecture_mode') || 'v2_hierarchical',
+                cross_direction_matching: form.has('cross_direction_matching'),
+                machine_hard_cap: form.has('machine_hard_cap'),
+              },
             },
           }
         : { path: value('path') }
@@ -643,6 +649,22 @@ function ProjectForm({
                   </fieldset>
                 )}
                 <BudgetFields />
+                <label>
+                  编排架构
+                  <select name="architecture_mode" defaultValue="v2_hierarchical">
+                    <option value="v2_hierarchical">V2 分层责任（推荐 · Plan B）</option>
+                    <option value="v2_planner">V2 单一规划（Plan A）</option>
+                    <option value="v1_legacy">V1 兼容模式</option>
+                  </select>
+                </label>
+                <label className="check-line">
+                  <input type="checkbox" name="cross_direction_matching" />
+                  启用受限跨方向线索匹配（仅建议，不产生硬等待）
+                </label>
+                <label className="check-line">
+                  <input type="checkbox" name="machine_hard_cap" />
+                  启用全机跨项目预算预留账本（MachineLedger）
+                </label>
                 <label className="check-line">
                   <input type="checkbox" name="exa" />
                   允许文献调研子代理将检索词发至 Exa 联网检索

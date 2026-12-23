@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from uuid import UUID
 
 from filelock import FileLock
+from pydantic import ValidationError
 
 from ..backends.base import AgentInvocation, BackendError, BackendErrorKind, session_from
 from ..backends.registry import invoke_pinned
@@ -107,6 +108,8 @@ def _binding(ctx, branch, pin, session):
 
 
 def _session(ctx, bid, pin):
+    if get_checkpoint(ctx.db, "revoked_sessions:" + bid):
+        return None, True
     saved = get_checkpoint(ctx.db, "native_session:" + bid)
     if not saved:
         return None, False
@@ -302,7 +305,7 @@ async def _research(ctx, role, data, work, bid, record, instructions):
         instructions += "\nThis branch has moved. Reconstruct prior work from the supplied summaries and local draft files."
     if persistent and not sid:
         last = get_checkpoint(ctx.db, "last_report:" + bid)
-        if last:
+        if last and not (isinstance(last, dict) and last.get("tainted")):
             data = {
                 **data,
                 "previous_report": _read(ctx, last["uri"], last["sha256"]).decode()[-24000:],
@@ -439,6 +442,72 @@ async def _research(ctx, role, data, work, bid, record, instructions):
             raise
 
 
+def _try_direct_handoff(ctx, role, record, work, schema, bid):
+    """Attempt V2 direct author handoff from atomic draft/handoff/result.json or raw report JSON (§12.1-12.4)."""
+    if role not in RESEARCHERS:
+        return None
+    if not ctx.manifest.execution.architecture.direct_handoff:
+        return None
+    if ctx.manifest.execution.architecture.mode == "v1_legacy":
+        return None
+    candidates = []
+    handoff_file = work / "handoff" / "result.json"
+    if handoff_file.is_file() and not handoff_file.is_symlink():
+        try:
+            candidates.append(json.loads(handoff_file.read_text(encoding="utf8")))
+        except ValueError:
+            pass
+    try:
+        report_text = _read(ctx, record["report_uri"], record["sha256"]).decode("utf8")
+        stripped = report_text.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            candidates.append(json.loads(stripped))
+    except (OSError, ValueError):
+        pass
+    last_error: Exception | None = None
+    for raw in candidates:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            if raw.get("schema") == "research-result/v2":
+                from ..models.v2 import ResearchResultV2
+
+                v2 = ResearchResultV2.model_validate(raw)
+                if schema is ResearchResultV2:
+                    return v2
+                # Map research-result/v2 body onto ExplorerOutput if caller expects legacy shape.
+                body = v2.result
+                outcome = "CONTINUE"
+                if body.candidate_cards:
+                    outcome = "SUBMIT_CANDIDATE"
+                elif body.child_branches:
+                    outcome = "SPAWN_CHILDREN"
+                elif body.want_items:
+                    outcome = "BLOCKED_NEEDS_WANT"
+                elif body.task_outcome == "refuted" and not body.unresolved:
+                    outcome = "DEAD_END"
+                return schema.model_validate(
+                    {
+                        "outcome": outcome,
+                        "candidate_cards": [c.model_dump() for c in body.candidate_cards],
+                        "child_branches": [b.model_dump() for b in body.child_branches],
+                        "want_items": [w.model_dump() for w in body.want_items],
+                        "summary_markdown": body.summary_markdown
+                        or body.interpretation
+                        or "; ".join(body.observed)
+                        or body.question
+                        or "direct handoff",
+                    }
+                )
+            answer = schema.model_validate(raw)
+            validate_lineage(ctx.db, answer, bid)
+            return answer
+        except (ValueError, ValidationError) as exc:
+            last_error = exc
+    _ = last_error
+    return None
+
+
 async def execute(ctx, role, data, schema, work, bid, instructions):
     if role == "manuscript":
         text = await _research(ctx, role, data, work, bid, {"results": []}, instructions)
@@ -464,6 +533,17 @@ async def execute(ctx, role, data, schema, work, bid, instructions):
         checkpoint(
             ctx.db, "last_report:" + bid, {"uri": record["report_uri"], "sha256": record["sha256"]}
         )
+    # V2 fast path: accept valid direct structured handoff without calling Organizer.
+    direct = _try_direct_handoff(ctx, role, record, work, schema, bid)
+    if direct is not None:
+        emit(
+            ctx.db,
+            "DIRECT_HANDOFF_ACCEPTED",
+            {"role": role, "report_uri": record["report_uri"]},
+            bid,
+            role,
+        )
+        return direct
     # Re-read the committed receipt, even on first use. The author is never
     # called again to repair an extraction or to repeat an independent review.
     ctx.progress.check("organizer", bid)

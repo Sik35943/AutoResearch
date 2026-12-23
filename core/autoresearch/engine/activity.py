@@ -68,6 +68,7 @@ def assignment(role, data, turn):
             "harvester": "回收失败路线中的成果",
             "synthesizer": "综合多条路线",
             "explorer": "探索假设",
+            "scope_lead": "方向负责人决策",
         }.get(role, role)
         if title:
             task += " · " + title

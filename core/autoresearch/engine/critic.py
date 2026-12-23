@@ -129,6 +129,15 @@ async def evaluate(
     if sandbox["script_sha256"] != digest:
         return _reject(card, "Script hash mismatch")
     card["artifact_blob_uris"] = [blob["blob_uri"] for blob in sandbox["blobs"]]
+    from .verification import capture_evidence_bundle
+
+    evidence["bundle"] = capture_evidence_bundle(
+        ctx.root,
+        script_uri=card["repro_script_uri"],
+        script_sha256=digest,
+        sandbox_result=sandbox,
+        config=ctx.config,
+    )
     review_data = {
         "candidate": candidate.model_dump(exclude={"repro_script", "repro_script_uri"}),
         "repro_script": source,

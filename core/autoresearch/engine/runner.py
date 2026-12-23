@@ -204,6 +204,8 @@ async def _harvest(ctx, branch, reason):
 
 
 def _commit_cards(ctx, prepared):
+    from .evidence import register_claim
+
     promoted = 0
     for fields, depends_on, role in prepared:
         prefix = {"L_NEG": "NEG-", "L1": "L1-", "L2": "L2-"}[fields["tier"]]
@@ -225,6 +227,32 @@ def _commit_cards(ctx, prepared):
             {"card_id": card.id, "tier": card.tier},
             card.source_branch_id,
             role,
+        )
+        validity = (
+            "VALID"
+            if card.tier == "L2" and card.verification_status == "CRITIC_APPROVED"
+            else "RETRACTED"
+            if card.tier == "L_NEG"
+            else "UNVERIFIED"
+        )
+        supports = (
+            [{"premise_refs": list(dict.fromkeys(depends_on)), "source_group_id": card.source_branch_id or "default"}]
+            if depends_on
+            else []
+        )
+        register_claim(
+            ctx.db,
+            card.id,
+            card.id,
+            card.statement,
+            revision=1,
+            claim_type=card.card_type,
+            scope_conditions=[*card.assumptions, *([card.scope_boundary] if card.scope_boundary else [])],
+            evidence_bundle=card.verification_evidence.get("bundle") or {},
+            supports=supports,
+            verification_rule_version="v1-legacy",
+            validity_status=validity,
+            task_namespace="main",
         )
     return promoted
 
@@ -599,13 +627,44 @@ class Runner:
         self.config = config or load_config()
         self._wakeup: asyncio.Event | None = None
         self.active_context: Context | None = None
+        self.active_coordinator = None
 
     def set_parallel_workers(self, count: int):
         """Called on the runner's event loop. Leave in-flight branches untouched."""
         if count != self.config.tools.max_parallel_workers:
             self.config.tools.max_parallel_workers = count
+            if self.active_coordinator is not None:
+                self.active_coordinator.update_capacity(count)
             if self._wakeup is not None:
                 self._wakeup.set()
+
+    def cancel_task(self, task_id: str) -> bool:
+        if self.active_coordinator is not None:
+            return self.active_coordinator.cancel_task(task_id)
+        with closing(connect(self.root)) as db, transaction(db):
+            cur = db.execute(
+                """UPDATE tasks SET status='CANCELLED', updated_at=?
+                   WHERE task_id=? AND status IN ('READY','WAITING','LEASED','RUNNING','CANCEL_REQUESTED')""",
+                (utcnow(), task_id),
+            )
+            emit(db, "TASK_CANCELLED", {"task_id": task_id})
+            return bool(cur.rowcount)
+
+    def pause_scope(self, scope_id: str, reason: str = "manual") -> dict:
+        from .scopes import pause_scope as _pause_scope
+
+        if self.active_coordinator is not None:
+            return self.active_coordinator.pause_scope_by_id(scope_id, reason)
+        with closing(connect(self.root)) as db, transaction(db):
+            return _pause_scope(db, scope_id, reason)
+
+    def resume_scope(self, scope_id: str) -> dict:
+        from .scopes import resume_scope as _resume_scope
+
+        if self.active_coordinator is not None:
+            return self.active_coordinator.resume_scope_by_id(scope_id)
+        with closing(connect(self.root)) as db, transaction(db):
+            return _resume_scope(db, scope_id)
 
     @contextmanager
     def session(self):
@@ -639,6 +698,9 @@ class Runner:
                     return state(db)
                 ctx.progress = Progress(ctx, budget)
                 with transaction(db):
+                    from ..storage.migrations import ensure_v2_bootstrap
+
+                    ensure_v2_bootstrap(db, self.root)
                     verify_policy(ctx)
                     migrate_branch(db)
                     if not get_checkpoint(db, "inflight"):
@@ -656,6 +718,11 @@ class Runner:
                         ("RUNNING" if initialized else "INITIALIZING", utcnow(), utcnow()),
                     )
                     emit(db, "RUN_RESUMED" if resume else "RUN_STARTED")
+                mode = ctx.manifest.execution.architecture.mode
+                if mode in ("v2_hierarchical", "v2_planner"):
+                    from .v2_orchestrator import run_v2
+
+                    return await run_v2(self, ctx, budget, resume=resume)
                 if not initialized:
                     await survey_if_due(ctx, budget)
                     await _initialize(ctx, budget)

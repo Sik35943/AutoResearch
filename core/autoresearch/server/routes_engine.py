@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Request
 from filelock import FileLock
 from pydantic import Field, PositiveFloat, PositiveInt, StrictBool
 
-from ..engine.guardrails import checkpoint, clean, get_checkpoint
+from ..engine.guardrails import bump_policy_version, checkpoint, clean, get_checkpoint
 from ..engine.runner import Runner, budget_completed, request_pause
 from ..models.common import Record
 from ..models.manifest import CliTimeoutMode, ModelPolicy, RoleOverrides
@@ -134,6 +134,7 @@ def _save_policy(root, db, change, active=None):
             if get_checkpoint(db, "original_policy") is None:
                 checkpoint(db, "original_policy", previous.model_dump(mode="json"))
             checkpoint(db, "policy", policy)
+            policy_version = bump_policy_version(db)
             stage_write(db, root / "manifest.yaml", data)
             emit(
                 db,
@@ -141,6 +142,7 @@ def _save_policy(root, db, change, active=None):
                 {
                     "previous": previous.model_dump(mode="json"),
                     "policy": policy,
+                    "policy_version": policy_version,
                     "roles": changes,
                     "branches": branches,
                     "restart": change.restart,

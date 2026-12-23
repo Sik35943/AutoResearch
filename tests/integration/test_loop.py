@@ -67,6 +67,8 @@ REVIEW = {"completed": True, "summary_markdown": "Bound certified."}
 
 @pytest.fixture
 def project(tmp_path, manifest):
+    # Legacy V1 orchestration regression test
+    manifest.execution.architecture.mode = "v1_legacy"
     manifest.execution.enabled_tools.exa_search = False
     manifest.execution.enabled_tools.latex_compile = False
     manifest.model_policy = manifest.model_policy.model_copy(

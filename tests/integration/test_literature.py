@@ -41,6 +41,8 @@ WEB = "The estimate breaks down for sparse measurements."
 @pytest.fixture
 def project(manifest, tmp_path, monkeypatch):
     monkeypatch.setenv("EXA_API_KEY", "never-expose-a-credential")
+    # Legacy V1 orchestration regression test
+    manifest.execution.architecture.mode = "v1_legacy"
     manifest.execution.enabled_tools.exa_search = False
     manifest.execution.max_iterations = 1
     manifest.model_policy = {

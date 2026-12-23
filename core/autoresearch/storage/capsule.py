@@ -63,6 +63,8 @@ def to_uri(root: Path, path: Path) -> str:
 
 
 def manifest_bytes(manifest: Manifest) -> bytes:
+    from ..models.v2 import ArchitectureConfig
+
     data = Manifest.model_validate(manifest.model_dump()).model_dump(mode="json")
     if not data["model_policy"]["branch_overrides"]:
         del data["model_policy"]["branch_overrides"]
@@ -71,6 +73,11 @@ def manifest_bytes(manifest: Manifest) -> bytes:
         manifest.execution.branch_timeout_seconds
     ):
         del data["execution"]["cli_timeout_mode"]
+    if (
+        manifest.schema_version == 1
+        and manifest.execution.architecture == ArchitectureConfig(mode="v1_legacy")
+    ):
+        del data["execution"]["architecture"]
     return yaml.safe_dump(data, sort_keys=False, allow_unicode=True).encode()
 
 

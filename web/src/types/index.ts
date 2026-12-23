@@ -71,6 +71,7 @@ export interface Project {
   }
   execution: Limits & {
     enabled_tools: Record<string, boolean | string>
+    architecture?: ArchitectureConfig
   }
   problem: {
     title: string
@@ -170,6 +171,178 @@ export interface Dependency {
   card_id: string
   depends_on_id: string
   relation: string
+}
+export type OrchestrationMode = 'v1_legacy' | 'v2_planner' | 'v2_hierarchical'
+export interface ArchitectureConfig {
+  mode: OrchestrationMode
+  direct_handoff: boolean
+  async_literature: boolean
+  async_harvest: boolean
+  strict_guards: boolean
+  directed_context: boolean
+  cross_direction_matching: boolean
+  max_scope_depth: number
+  machine_hard_cap: boolean
+  independent_eval_tracking: boolean
+  structured_acceptance: boolean
+}
+export interface V2AcceptanceItem {
+  item_id: string
+  original_text: string
+  task_namespace: string
+  status: string
+  bound_claim_refs: string[]
+  accepts_refutation: boolean
+  requires_human_confirm: boolean
+  reasons: string[]
+}
+export interface FourAxisStatus {
+  scientific_status: string
+  execution_status: string
+  accounting_status: string
+  deliverable_status: string
+  accounting_boundary: 'project_only' | 'machine_hard_cap'
+  items: V2AcceptanceItem[]
+  open_challenges: number
+  uncertain_tickets: number
+  blockers: string[]
+}
+export interface V2LatencyBucket {
+  count: number
+  p50_ms: number | null
+  p95_ms: number | null
+}
+export interface V2Latency {
+  total_inbox_items: number
+  pending_count: number
+  t0_missing_count: number
+  t0_missing_rate: number
+  t0_to_t1: V2LatencyBucket
+  t1_to_t2: V2LatencyBucket
+  t2_to_t3: V2LatencyBucket
+  t3_to_t4: V2LatencyBucket
+  t1_to_guard: V2LatencyBucket
+}
+export interface V2Overview {
+  project_id: string
+  schema_version: number
+  architecture: ArchitectureConfig
+  four_axis: FourAxisStatus
+  accounting_boundary: {
+    boundary: 'project_only' | 'machine_hard_cap'
+    cross_project_enforcement: boolean
+    note: string
+  }
+  latency: V2Latency
+  counts: Record<string, number>
+}
+export interface V2Scope {
+  scope_id: string
+  parent_scope_id: string | null
+  root_branch_id: string | null
+  depth: number
+  owner_epoch: number
+  mandate_version: number
+  mandate: Record<string, unknown>
+  status: string
+  successor_scope_id: string | null
+  weight: number
+  unread_inbox: number
+  pending_inbox: number
+  tasks: {
+    task_id: string
+    branch_id: string | null
+    task_kind: string
+    status: string
+    priority: number
+    question: string
+  }[]
+  waiting_dependencies: {
+    id: string
+    task_id: string
+    mode: string
+    target_kind: string
+    target_id: string
+    status: string
+  }[]
+}
+export interface V2InboxItem {
+  id: number
+  scope_id: string
+  event_id: number
+  kind: string
+  priority: string
+  status: string
+  owner_epoch_read: number | null
+  owner_epoch_handled: number | null
+  handled_reason: string | null
+  t0_ready_at: string | null
+  t1_recorded_at: string
+  t2_visible_at: string | null
+  t3_handled_at: string | null
+  t4_effective_at: string | null
+  guard_applied_at: string | null
+  payload: Record<string, unknown>
+}
+export interface V2Claim {
+  claim_id: string
+  revision: number
+  card_id: string | null
+  claim_type: string
+  statement: string
+  scope_conditions: string[]
+  verification_rule_version: string
+  validity_status: string
+  validity_epoch: number
+  superseded_by_revision: number | null
+  task_namespace: string
+}
+export interface V2Support {
+  support_id: string
+  claim_id: string
+  claim_revision: number
+  premise_refs: string[]
+  source_group_id: string
+  shared_calibration_refs: string[]
+  status: string
+}
+export interface V2Challenge {
+  challenge_id: string
+  claim_id: string
+  claim_revision: number
+  challenger_ref: string
+  quantifier_target: string
+  severity: string
+  status: string
+  guard_applied_at: string | null
+}
+export interface V2SearchJob {
+  job_id: string
+  query: string
+  status: string
+  sources: unknown[]
+  error_message: string | null
+  subscribers: { scope_id: string; task_id: string | null; status: string }[]
+}
+export interface V2EvalAccess {
+  id: number
+  dataset_id: string
+  source_fingerprint: string
+  branch_id: string | null
+  access_kind: string
+  independence_verified: number | boolean
+  contaminated_by: unknown[]
+  created_at: string
+}
+export interface V2Decision {
+  decision_id: string
+  scope_id: string
+  owner_epoch: number
+  decision_kind: string
+  status: string
+  action_key: string
+  rejection_diff: Record<string, unknown> | null
+  created_at: string
 }
 export interface Board {
   cards: Card[]

@@ -18,6 +18,7 @@ const roles: Record<string, string> = {
   literature: '文献调研',
   organizer: '成果整理',
   director: '研究指导',
+  scope_lead: '方向负责人',
   explorer: '探索',
   critic: '独立评审',
   harvester: '成果回收',

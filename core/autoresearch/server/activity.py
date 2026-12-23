@@ -27,6 +27,24 @@ MILESTONES = {
     "BRANCH_LINEAGE_RESOLVED": "已核对分支来源",
     "STEP_COMMITTED": "分支步骤已提交",
     "TASK_FAILED": "任务未能启动",
+    "SCOPE_CREATED": "已建立责任范围",
+    "SCOPE_HANDED_OFF": "方向责任已移交",
+    "SCOPE_PAUSED": "已暂停方向",
+    "SCOPE_RESUMED": "已恢复方向",
+    "FINDING_REPORTED": "收到中间发现",
+    "SUBMISSION_CONFLICT": "提交内容冲突已隔离",
+    "DECISION_COMMITTED": "已提交方向决策",
+    "DECISION_REJECTED": "过期或受阻决策已拒绝",
+    "CLAIM_CHALLENGED": "关键前提受到质疑",
+    "CHALLENGE_RESOLVED": "质疑已裁决",
+    "CLAIM_RETRACTED": "前提已撤回",
+    "SESSION_REVOKED_ON_RETRACTION": "受影响会话已撤销重建",
+    "SEARCH_JOB_CREATED": "已发起后台检索",
+    "SEARCH_JOB_COMPLETED": "后台检索完成",
+    "TASK_CANCELLED": "已取消单个任务",
+    "DEPENDENCY_UNSATISFIABLE": "执行依赖不可满足",
+    "CROSS_DIRECTION_HINT": "跨方向线索提示",
+    "CAPSULE_MIGRATED_V2": "已备份并升级到 V2",
 }
 
 
@@ -39,6 +57,7 @@ def _milestone(event):
     if kind == "MODEL_POLICY_CHANGED":
         names = {
             "director": "研究指导",
+            "scope_lead": "方向负责人",
             "explorer": "探索",
             "critic": "评审",
             "harvester": "成果回收",

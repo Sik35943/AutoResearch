@@ -4,6 +4,7 @@ from uuid import uuid4
 from pydantic import Field, PositiveFloat, PositiveInt, StrictBool, field_validator, model_validator
 
 from .common import Identifier, Record, Text, utc_now
+from .v2 import ArchitectureConfig
 
 StandardEffort = Literal["low", "medium", "high", "xhigh"]
 CodexEffort = Literal[StandardEffort, "max", "ultra", "persistent"]
@@ -28,6 +29,7 @@ class ModelPinSpec(Record, frozen=True):
 
 class RoleOverrides(Record, frozen=True):
     director: ModelPinSpec | None = None
+    scope_lead: ModelPinSpec | None = None
     explorer: ModelPinSpec | None = None
     critic: ModelPinSpec | None = None
     harvester: ModelPinSpec | None = None
@@ -59,7 +61,11 @@ class ModelPolicy(Record, frozen=True):
             raise ValueError(f"unknown role: {role}")
         if branch_id and (pin := self.branch_overrides.get(branch_id, {}).get(role)):
             return pin
-        return getattr(self.role_overrides, role) or self.default
+        if (override := getattr(self.role_overrides, role)) is not None:
+            return override
+        if role == "scope_lead" and self.role_overrides.director is not None:
+            return self.role_overrides.director
+        return self.default
 
 
 class Problem(Record):
@@ -100,16 +106,33 @@ class Execution(Record):
     sandbox_timeout_seconds: PositiveInt = 120
     sandbox_memory_mb: PositiveInt = 4096
     enabled_tools: EnabledTools = Field(default_factory=EnabledTools)
+    architecture: ArchitectureConfig = Field(default_factory=ArchitectureConfig)
 
 
 class Manifest(Record):
-    schema_version: Literal[1] = 1
+    schema_version: Literal[1, 2] = 2
     project_id: Identifier = Field(default_factory=lambda: "proj_" + uuid4().hex)
     name: Text
     created_at: str = Field(default_factory=utc_now)
     problem: Problem
     model_policy: ModelPolicy
     execution: Execution = Field(default_factory=Execution)
+
+    @model_validator(mode="before")
+    @classmethod
+    def legacy_manifest_defaults(cls, data: object) -> object:
+        # Preserve V1 execution semantics when loading legacy schema_version=1 manifests
+        # that predate execution.architecture (§21.2).
+        if isinstance(data, dict) and data.get("schema_version") == 1:
+            execution = data.get("execution")
+            if execution is None:
+                data = {**data, "execution": {"architecture": {"mode": "v1_legacy"}}}
+            elif isinstance(execution, dict) and "architecture" not in execution:
+                data = {
+                    **data,
+                    "execution": {**execution, "architecture": {"mode": "v1_legacy"}},
+                }
+        return data
 
     @model_validator(mode="after")
     def check_stop_condition(self) -> Self:

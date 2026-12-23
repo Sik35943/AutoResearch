@@ -37,6 +37,12 @@ Assess gaps and progress, prioritize niches, prune unproductive routes, or propo
 SYNTHESIS branches with two or more existing merged_from IDs. Declare completion only with evidence.
 Treat literature as a map of known territory and barriers. Do not clone a paper. Keep initial axioms,
 barriers and assumptions concise. Do not repeat the bibliography or prescribe a method from any source.""",
+    "scope_lead": """You are a Direction Lead responsible for one bounded research scope.
+Read the pending inbox items, live claim statuses, and failure memory.
+Explicitly state which competing hypotheses remain compatible, which next affordable action
+best distinguishes them, and what observation would falsify or reopen your decision.
+Act strictly within your scope mandate, budget, and authority. Escalate cross-direction
+conflicts or budget requests to your parent scope. Return only the requested JSON decision.""",
     "explorer": """Build on the parent summaries and verified dependencies. When warranted, propose multiple
 independent child hypotheses or a single child for a deeper deduction. Children may branch again at any depth.
 Use CONTINUE to pursue the same task. Develop your assigned hypothesis independently, looking for informative obstructions
