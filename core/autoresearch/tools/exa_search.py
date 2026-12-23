@@ -1,22 +1,24 @@
 """Optional literature discovery. Only the requested query goes to Exa."""
 
-import os
 from urllib.parse import urlsplit
 
 import httpx
+
+from ..config import DEFAULT_EXA_ENV
+from .exa_credentials import resolve_exa_credential
 
 
 async def exa_search(
     query: str,
     top_k: int = 6,
     *,
-    api_key_env: str = "EXA_API_KEY",
+    api_key_env: str = DEFAULT_EXA_ENV,
     domains: list[str] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict:
-    key = os.getenv(api_key_env, "").strip()
-    if not key:
-        return {"available": False, "status": f"disabled (missing {api_key_env})", "results": []}
+    credential = resolve_exa_credential(api_key_env)
+    if not credential.key:
+        return {"available": False, "status": credential.status, "results": []}
     if not query.strip() or not 1 <= top_k <= 100:
         raise ValueError("Exa requires a query and 1 to 100 results")
     request = {
@@ -30,7 +32,7 @@ async def exa_search(
     try:
         async with httpx.AsyncClient(transport=transport, timeout=20, trust_env=False) as client:
             response = await client.post(
-                "https://api.exa.ai/search", headers={"x-api-key": key}, json=request
+                "https://api.exa.ai/search", headers={"x-api-key": credential.key}, json=request
             )
             if not response.is_success:
                 return {

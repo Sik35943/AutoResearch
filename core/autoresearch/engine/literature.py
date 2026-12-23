@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,6 +14,7 @@ from ..models.common import Record, Text
 from ..storage.capsule import resolve_uri
 from ..storage.db import emit, stage_write, transaction, utcnow
 from ..storage.references import search_references
+from ..tools.exa_credentials import resolve_exa_credential
 from ..tools.exa_search import exa_search
 from .guardrails import checkpoint, clean, get_checkpoint
 from .progress import clear_step
@@ -53,7 +53,7 @@ def _hash(text):
 
 def _inputs(ctx):
     tools = ctx.manifest.execution.enabled_tools
-    online = tools.exa_search and bool(os.getenv(ctx.config.tools.exa_api_key_env))
+    online = tools.exa_search and bool(resolve_exa_credential(ctx.config.tools.exa_api_key_env).key)
     documents = []
     if tools.local_references:
         documents = [

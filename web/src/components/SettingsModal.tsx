@@ -79,6 +79,7 @@ type ProbeProps = {
 }
 function Probe({ report, installing, disabled, onInstall }: ProbeProps) {
   const missing = proofKeys.filter((key) => !report.tools[key])
+  const exaMcp = report.tools.exa_source === 'exa_mcp'
   return (
     <>
       <section className="ar-hardware">
@@ -113,15 +114,27 @@ function Probe({ report, installing, disabled, onInstall }: ProbeProps) {
         {Object.entries(tools).map(([key, name]) => {
           const ok = Boolean(report.tools[key])
           if (!ok && key in proofTools) return null
+          let status = ok ? '可用' : '未就绪'
+          if (key === 'latex' && ok) status = String(report.tools.latex_compiler)
+          if (key === 'exa') status = ok ? '已配置' : exaMcp ? '密钥无法读取' : '未配置'
           return (
             <span key={key} className={ok ? 'ar-tag ready' : 'ar-tag'}>
-              {name} · {ok ? (key === 'latex' ? report.tools.latex_compiler : '可用') : '未就绪'}
+              {name} · {status}
             </span>
           )
         })}
       </div>
-      {!report.tools.exa && (
-        <p>在“后端与检索”中检查 Exa 密钥环境变量，在启动工作台前设置变量值。</p>
+      {report.tools.exa ? (
+        <p>
+          Exa 使用{exaMcp ? '当前 Windows 账户的 Exa MCP 加密密钥' : '环境变量中的密钥'}。
+          检测时未联网验证。
+        </p>
+      ) : exaMcp ? (
+        <p>
+          无法读取 Exa MCP 密钥。请使用保存密钥时的 Windows 账户，或设置 EXA_API_KEY 后重启工作台。
+        </p>
+      ) : (
+        <p>未找到 Exa 密钥。请在“后端与检索”核对环境变量名，设置变量值后重启工作台。</p>
       )}
       {!report.tools.docker && (
         <p>
@@ -243,7 +256,11 @@ function BackendSettings({ config }: { config: Config }) {
           />
         </label>
       </div>
-      <p>请仅填写环境变量名。密钥值需在启动工作台前设置到本机环境中。</p>
+      <p>这里只填环境变量名。请在启动工作台前设置变量值。</p>
+      <p>
+        Windows 上未设置 EXA_API_KEY 时，工作台会尝试读取本机 Exa MCP 的加密密钥。
+        自定义变量名时只读取指定变量。
+      </p>
     </>
   )
 }

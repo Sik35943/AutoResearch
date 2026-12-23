@@ -1,7 +1,6 @@
 """Shared, typed tool requests for CLI and HTTP agents."""
 
 import asyncio
-import os
 import shutil
 from pathlib import Path
 from typing import Literal
@@ -9,6 +8,7 @@ from typing import Literal
 from ..config import MachineConfig
 from ..models.common import Record, Text
 from ..models.manifest import Execution
+from .exa_credentials import resolve_exa_credential
 from .exa_search import exa_search
 from .formal_verifiers import formal_capabilities, verify_formal
 from .latex_runner import compile_latex, detect_latex
@@ -29,13 +29,14 @@ class ToolCall(Record):
 def tool_manifest(config: MachineConfig):
     docker = bool(shutil.which("docker"))
     latex = detect_latex()
-    key = config.tools.exa_api_key_env
+    exa = resolve_exa_credential(config.tools.exa_api_key_env)
     return {
         "python_sandbox": config.tools.sandbox_mode == "local_venv" or docker,
         "sandbox_mode": config.tools.sandbox_mode,
         "docker": docker,
-        "exa": bool(os.getenv(key)),
-        "exa_status": "configured" if os.getenv(key) else f"disabled (missing {key})",
+        "exa": bool(exa.key),
+        "exa_status": exa.status,
+        "exa_source": exa.source,
         "local_references": True,
         "latex": bool(latex),
         "latex_compiler": Path(latex).name if latex else None,

@@ -12,6 +12,8 @@ from pydantic import Field, field_validator
 from .models.common import Record
 from .storage.db import atomic_write, utcnow
 
+DEFAULT_EXA_ENV = "EXA_API_KEY"
+
 EnvName = Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
 
 
@@ -49,7 +51,7 @@ class Backends(Record):
 
 
 class ToolConfig(Record):
-    exa_api_key_env: EnvName = "EXA_API_KEY"
+    exa_api_key_env: EnvName = DEFAULT_EXA_ENV
     sandbox_mode: Literal["local_venv", "docker"] = "local_venv"
     docker_image: str = Field(
         default="autoresearch-sandbox:latest", pattern=r"^[a-zA-Z0-9][A-Za-z0-9_./:@-]*$"

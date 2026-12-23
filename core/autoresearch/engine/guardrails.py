@@ -8,6 +8,7 @@ from time import monotonic
 from ..backends.base import BackendError, BackendErrorKind
 from ..storage.capsule import portable_text
 from ..storage.db import emit, transaction, utcnow
+from ..tools.exa_credentials import resolve_exa_credential
 
 
 def get_checkpoint(db, key, default=None):
@@ -66,11 +67,12 @@ def clean(text, root, config):
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",
         "AGY_API_KEY",
-        config.tools.exa_api_key_env,
         config.backends.http_api.api_key_env,
     ):
         if secret := os.getenv(key):
             text = text.replace(secret, "[redacted]")
+    if secret := resolve_exa_credential(config.tools.exa_api_key_env).key:
+        text = text.replace(secret, "[redacted]")
     return portable_text(re.sub(r"(?i)bearer\s+[^\s'\"]+", "Bearer [redacted]", text), root)
 
 

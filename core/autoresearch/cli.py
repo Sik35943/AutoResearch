@@ -145,7 +145,7 @@ def _dispatch(args: argparse.Namespace) -> int:
     elif args.command == "doctor":
         from autoresearch.config import doctor
 
-        print(json.dumps(asyncio.run(doctor()), indent=2, ensure_ascii=False))
+        print(json.dumps(asyncio.run(doctor()), indent=2))
     elif args.command == "new":
         print(_new(args))
     elif args.command == "migrate":

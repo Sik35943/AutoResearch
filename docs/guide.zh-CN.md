@@ -98,7 +98,11 @@ uv run autoresearch serve
 | codex_cli | 安装并登录 Codex CLI。探索和综合使用分支专属会话，整理和评审单独使用 ephemeral 会话。订阅方式剔除 OPENAI_API_KEY 与 CODEX_API_KEY。Windows 优先使用受支持的 PowerShell 启动脚本。 |
 | agy_cli | 通过 agy --help 探测参数。缺少强制模型或所选推理强度参数会拒绝运行。 |
 | http_api | 选择 OpenAI 兼容协议或 Gemini，配置基地址和密钥变量名。可以使用本机兼容端点。服务必须支持所请求的模型、推理强度与结构化输出。 |
-| Exa | 读取 EXA_API_KEY 或设置中指定的变量。缺少时禁用联网检索。本地参考资料仍可用。 |
+| Exa | 优先读取 `EXA_API_KEY`。使用自定义变量名时只读取指定变量。缺少密钥时仍可检索本地参考资料。 |
+
+Windows 上，若默认变量为空，工作台会尝试用当前账户读取 `%LOCALAPPDATA%\ExaMCP\key.dpapi`。这适用于用 PowerShell `ConvertFrom-SecureString` 和 Windows DPAPI 保存密钥的 Exa MCP 配置。工作台直接调用 Exa 搜索 API，无需启动 MCP 服务，也不会把读取到的密钥写入环境变量或项目文件。
+
+“系统检测”会显示密钥来源。“已配置”表示本机可以读取密钥，检测时不会联网验证账户或额度。如果密钥无法读取，请切换到保存密钥时的 Windows 账户，或设置 `EXA_API_KEY` 后重启工作台。桌面版新建课题时仍需勾选允许 Exa 联网检索。
 
 Codex CLI 支持在原有四档之外显式选择 `max`、`ultra` 和 `persistent`，实际菜单以当前模型返回的档位为准。新建表单默认选中 `medium`。选择不支持当前强度的模型时，需要重新选择。若项目默认值或任一角色使用 `persistent`，请填写可验证的验收标准，命令行用 `--criterion` 指定。迭代上限、总时长和单次调用超时仍有效。手填未列出的模型 ID 时，工作台无法预检其档位支持情况。
 

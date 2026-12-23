@@ -49,6 +49,7 @@ def build(triple: str | None = None) -> Path:
         for source, destination in (
             ("web/dist", "web/dist"),
             ("core/autoresearch/storage/schema.sql", "autoresearch/storage"),
+            ("core/autoresearch/storage/schema_v2.sql", "autoresearch/storage"),
             ("core/autoresearch/tools/_sandbox_worker.py", "autoresearch/tools"),
         ):
             command.extend(["--add-data", f"{ROOT / source}{os.pathsep}{destination}"])
@@ -59,9 +60,25 @@ def build(triple: str | None = None) -> Path:
         subprocess.run(command, cwd=ROOT, check=True)
         machine = Path(temp) / "machine"
         env = {**os.environ, "AUTORESEARCH_HOME": str(machine)}
+        if sys.platform == "win32":
+            import win32crypt
+
+            app_data = Path(temp) / "local-app-data"
+            env["LOCALAPPDATA"] = str(app_data)
+            env.pop("EXA_API_KEY", None)
+            key_file = app_data / "ExaMCP" / "key.dpapi"
+            key_file.parent.mkdir(parents=True)
+            fixture = "offline-exa-build-check".encode("utf-16-le")
+            key_file.write_text(
+                win32crypt.CryptProtectData(fixture, None, None, None, None, 1).hex(),
+                encoding="ascii",
+            )
         report = subprocess.check_output([str(target), "doctor"], cwd=temp, env=env, timeout=120)
-        if not json.loads(report)["tools"]["python_sandbox"]:
+        tools = json.loads(report)["tools"]
+        if not tools["python_sandbox"]:
             raise RuntimeError("Frozen backend has no scientific sandbox")
+        if sys.platform == "win32" and (not tools["exa"] or tools["exa_source"] != "exa_mcp"):
+            raise RuntimeError("Frozen backend cannot read the Windows Exa MCP credential")
         subprocess.run(
             [
                 str(target),
